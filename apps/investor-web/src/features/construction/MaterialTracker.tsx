@@ -65,6 +65,9 @@ export function MaterialTracker() {
     const { t, locale } = useI18n();
     const { ta } = useAppT();
     const [materials, setMaterials] = useState<Material[]>(DEFAULT_MATERIALS);
+    // True while `materials` holds the built-in preview fixtures, not Firestore data.
+    const [isDemo, setIsDemo] = useState(true);
+    const [loadError, setLoadError] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [showAddForm, setShowAddForm] = useState(false);
     const [name, setName] = useState('');
@@ -78,27 +81,37 @@ export function MaterialTracker() {
         const unsub = onSnapshot(
             collection(db, 'materials'),
             (snap) => {
-                if (!snap.empty) {
-                    const list: Material[] = snap.docs.map(d => {
-                        const data = d.data();
-                        return {
-                            id: d.id,
-                            projectId: data.projectId || 'ferme-kikwit',
-                            name: data.name || 'Matériau',
-                            category: (data.category || 'cement') as MaterialCategory,
-                            quantity: Number(data.quantity || 0),
-                            unit: data.unit || 'unités',
-                            unitPriceSubmitted: Number(data.unitPriceSubmitted || 0),
-                            unitPriceBenchmark: data.unitPriceBenchmark ? Number(data.unitPriceBenchmark) : undefined,
-                            currency: data.currency || 'CDF',
-                            status: data.status || 'quoted',
-                            trackingEvents: Array.isArray(data.trackingEvents) ? data.trackingEvents : [],
-                        };
-                    });
-                    setMaterials(list);
+                setLoadError(false);
+                if (snap.empty) {
+                    // No real materials (or the last one was removed): fall back
+                    // to the preview fixtures, explicitly labelled as demo.
+                    setMaterials(DEFAULT_MATERIALS);
+                    setIsDemo(true);
+                    return;
                 }
+                const list: Material[] = snap.docs.map(d => {
+                    const data = d.data();
+                    return {
+                        id: d.id,
+                        projectId: data.projectId || 'ferme-kikwit',
+                        name: data.name || 'Matériau',
+                        category: (data.category || 'cement') as MaterialCategory,
+                        quantity: Number(data.quantity || 0),
+                        unit: data.unit || 'unités',
+                        unitPriceSubmitted: Number(data.unitPriceSubmitted || 0),
+                        unitPriceBenchmark: data.unitPriceBenchmark ? Number(data.unitPriceBenchmark) : undefined,
+                        currency: data.currency || 'CDF',
+                        status: data.status || 'quoted',
+                        trackingEvents: Array.isArray(data.trackingEvents) ? data.trackingEvents : [],
+                    };
+                });
+                setMaterials(list);
+                setIsDemo(false);
             },
-            () => {}
+            (err) => {
+                console.error('materials listener failed:', err);
+                setLoadError(true);
+            }
         );
         return () => unsub();
     }, []);
@@ -133,6 +146,17 @@ export function MaterialTracker() {
 
     return (
         <div className="space-y-4">
+            {loadError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm" role="alert">
+                    {ta('mat.loadError')}
+                </div>
+            )}
+            {isDemo && (
+                <div className="bg-construction-soft border border-construction text-construction px-4 py-3 rounded-xl text-sm font-semibold">
+                    {ta('mat.demoBanner')}
+                </div>
+            )}
+
             {/* Top Bar: Legend + Add Button */}
             <div className="flex justify-between items-center flex-wrap gap-3">
                 <div className="flex gap-2 flex-wrap">

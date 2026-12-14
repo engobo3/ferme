@@ -42,8 +42,13 @@ if (typeof window !== "undefined") {
 
 const functions = getFunctions(app);
 
-// Connect to emulators when NEXT_PUBLIC_USE_EMULATOR=true
-if (typeof window !== "undefined" && process.env.NEXT_PUBLIC_USE_EMULATOR === "true") {
+// Connect to emulators when NEXT_PUBLIC_USE_EMULATOR=true — never in a
+// production build, whatever the env files say (.env.local sets the flag).
+if (
+    typeof window !== "undefined" &&
+    process.env.NODE_ENV !== "production" &&
+    process.env.NEXT_PUBLIC_USE_EMULATOR === "true"
+) {
     const g = globalThis as unknown as { __investorEmulatorsConnected?: boolean };
     if (!g.__investorEmulatorsConnected) {
         try {

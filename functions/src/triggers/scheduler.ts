@@ -21,28 +21,42 @@ export const dailyFarmTaskScheduler = functions.pubsub
             const batch = doc.data();
             // Handle both Firestore Timestamp and epoch number
             const startMs = typeof batch.startDate === 'number' ? batch.startDate : batch.startDate?.toMillis?.() ?? batch.startDate;
-            const daysSinceStart = Math.max(0, Math.floor((now - startMs) / (1000 * 60 * 60 * 24)));
+            if (typeof startMs !== 'number' || !Number.isFinite(startMs)) {
+                console.error(`[Scheduler] Batch ${doc.id} has no valid startDate; skipping.`);
+                continue;
+            }
+            // Count calendar days in local time (UTC+1 for both Kinshasa and Cotonou) so a
+            // batch started a few seconds before or after 06:00 cannot skip a weekly task.
+            const DAY_MS = 1000 * 60 * 60 * 24;
+            const localDay = (ms: number) => Math.floor((ms + 60 * 60 * 1000) / DAY_MS);
+            const daysSinceStart = Math.max(0, localDay(now) - localDay(startMs));
             const currentWeek = Math.min(Math.floor(daysSinceStart / 7) + 1, 6);
 
             // Generate weekly weigh-in task on day 1 of each week
             if (daysSinceStart % 7 === 0 && currentWeek <= 6) {
                 const taskTitle = `Pesée hebdomadaire — Semaine ${currentWeek}`;
-                const existingTask = await db.collection("tasks")
-                    .where("farmId", "==", batch.farmId)
-                    .where("title", "==", taskTitle)
-                    .limit(1)
-                    .get();
+                // De-duplicate per batch, not per farm: every 6-week cycle reuses the same
+                // "Semaine N" titles, so a farm-wide check would block all later batches.
+                // The task id is deterministic, which also makes a re-run idempotent.
+                const taskRef = db.collection("tasks").doc(`weighin_${doc.id}_w${currentWeek}`);
+                const existingTask = await taskRef.get();
 
-                if (existingTask.empty) {
+                if (!existingTask.exists) {
                     try {
                         let assignedTo = batch.managerId || "";
                         if (!assignedTo && batch.farmId) {
                             const farmDoc = await db.collection("farms").doc(batch.farmId).get();
                             assignedTo = farmDoc.data()?.managerId || "";
                         }
+                        if (!assignedTo) {
+                            // An unassigned task can never be submitted or approved.
+                            console.error(`[Scheduler] Batch ${doc.id} has no manager; weekly task not created.`);
+                            continue;
+                        }
 
-                        await db.collection("tasks").add({
+                        await taskRef.set({
                             farmId: batch.farmId,
+                            batchId: doc.id,
                             assignedTo,
                             title: taskTitle,
                             description: `Enregistrer le poids moyen, l'aliment consommé, la consommation d'eau et la mortalité pour la semaine ${currentWeek}.`,

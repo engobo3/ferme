@@ -1,7 +1,7 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
 import { v4 as uuidv4 } from "uuid";
-import { sendPayout } from "../utils/pawapay";
+import { sendPayout, resolvePayoutRoute, isLivePayoutMode } from "../utils/pawapay";
 
 /**
  * approveAndPayTask
@@ -14,6 +14,9 @@ import { sendPayout } from "../utils/pawapay";
  * 3. Idempotency Check (Has this task already been paid?).
  * 4. Atomic DB Update: Deduct Balance, Mark Task 'Completed', Create Transaction Record.
  * 5. Calls PawaPay API to disburse funds to the Operator's mobile money wallet.
+ * 6. If the provider definitively refuses, everything from step 4 is undone so the
+ *    task can be approved again. If the outcome is unknown (timeout, 5xx), nothing is
+ *    undone and the payout is held as 'pending_reconciliation' to avoid paying twice.
  */
 export const approveAndPayTask = functions.https.onCall(async (data, context) => {
     if (!context.auth) {
@@ -87,7 +90,15 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("failed-precondition", `Task must be 'in_review'. Current: ${taskData.status}`);
         }
 
-        const payoutAmount = Number(taskData.payoutAmount) || 0;
+        // CDF and XOF have no minor unit in practice: work in whole units everywhere
+        // so the ledger and the provider always agree.
+        const rawAmount = taskData.payoutAmount === undefined || taskData.payoutAmount === null
+            ? 0
+            : Number(taskData.payoutAmount);
+        if (!Number.isFinite(rawAmount) || rawAmount < 0) {
+            throw new functions.https.HttpsError("failed-precondition", "Task payout amount is invalid.");
+        }
+        const payoutAmount = Math.round(rawAmount);
         const payoutCurrency = taskData.payoutCurrency || (funderData.region === 'cotonou' ? 'XOF' : 'CDF');
         const dailyLimit = DAILY_LIMIT_BY_CURRENCY[payoutCurrency] ?? DAILY_LIMIT_BY_CURRENCY.CDF;
         const recentTotal = recentTotalsByCurrency[payoutCurrency] || 0;
@@ -105,7 +116,21 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("resource-exhausted", "Insufficient wallet balance.");
         }
 
+        // Nothing to pay (e.g. scheduler-generated routine tasks): approve without a payout.
+        if (payoutAmount === 0) {
+            transaction.update(taskRef, {
+                status: 'completed',
+                isPaid: false,
+                approvedBy: funderId,
+                updatedAt: Date.now(),
+            });
+            return { noPayout: true as const };
+        }
+
         const operatorId = taskData.assignedTo;
+        if (!operatorId || typeof operatorId !== 'string') {
+            throw new functions.https.HttpsError("failed-precondition", "Task has no assigned operator to pay.");
+        }
         const operatorDoc = await transaction.get(db.collection("users").doc(operatorId));
         if (!operatorDoc.exists) {
             throw new functions.https.HttpsError("not-found", "Operator profile not found.");
@@ -117,6 +142,13 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("invalid-argument",
                 "Operator phone number is missing or invalid. Cannot process payout.");
         }
+        // Refuse before committing anything if the number cannot be routed to an operator.
+        const { route, reason: routeReason } = resolvePayoutRoute(String(recipientPhoneNumber), payoutCurrency);
+        if (!route) {
+            throw new functions.https.HttpsError("failed-precondition",
+                `Cannot pay this operator: ${routeReason}`);
+        }
+        const simulated = !isLivePayoutMode();
 
         const now = Date.now();
 
@@ -149,36 +181,102 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             description: `Paiement tâche : ${taskData.title}`,
             status: 'pending',
             recipient: recipientPhoneNumber,
+            correspondent: route.correspondent,
+            simulated,
             createdAt: now,
         });
 
         // Return data needed for post-transaction payout call
-        return { payoutAmount, payoutCurrency, recipientPhoneNumber };
+        return { noPayout: false as const, payoutAmount, payoutCurrency, recipientPhoneNumber };
     });
 
+    if (txnResult.noPayout) {
+        return { success: true, payoutId: null, simulated: false, message: "Task approved. No payout was due." };
+    }
+
+    const taskRef = db.collection("tasks").doc(taskId);
+    const funderRef = db.collection("users").doc(funderId);
+    const transactionRef = db.collection("transactions").doc(payoutId);
+
+    // Undo the ledger changes after a definitive refusal so the task can be approved again.
+    const revertPayout = async (failureReason: string) => {
+        const batch = db.batch();
+        const now = Date.now();
+        batch.update(funderRef, {
+            availableBalance: admin.firestore.FieldValue.increment(txnResult.payoutAmount),
+            totalInvested: admin.firestore.FieldValue.increment(-txnResult.payoutAmount),
+            updatedAt: now,
+        });
+        batch.update(taskRef, {
+            status: 'in_review',
+            isPaid: false,
+            payoutId: admin.firestore.FieldValue.delete(),
+            paidAt: admin.firestore.FieldValue.delete(),
+            lastPayoutError: failureReason,
+            updatedAt: now,
+        });
+        batch.update(transactionRef, { status: 'failed', failureReason, updatedAt: now });
+        batch.delete(lockRef);
+        await batch.commit();
+    };
+
+    // Hold everything as-is when we cannot tell whether the money moved.
+    const holdForReconciliation = async (failureReason: string) => {
+        const now = Date.now();
+        await transactionRef.update({ status: 'pending_reconciliation', failureReason, updatedAt: now });
+        await taskRef.update({ payoutStatus: 'unconfirmed', updatedAt: now });
+    };
+
     // --- Post-Transaction: External API Call (safe from retries) ---
+    let result;
     try {
-        const result = await sendPayout({
+        result = await sendPayout({
             payoutId,
             amount: txnResult.payoutAmount,
             currency: txnResult.payoutCurrency,
             recipientPhone: txnResult.recipientPhoneNumber,
         });
-
-        // Update transaction status based on API result
-        const finalStatus = result.success ? 'completed' : 'failed';
-        await db.collection("transactions").doc(payoutId).update({ status: finalStatus });
-
-        if (!result.success) {
-            console.error(`[Payout] Disbursement failed for payoutId=${payoutId}, taskId=${taskId}`);
-            // Note: The DB records the task as completed and balance deducted.
-            // A manual reconciliation step or retry mechanism should handle this.
-        }
-
-        return { success: result.success, payoutId, message: result.success ? "Payment processed successfully." : "Payment recorded but disbursement failed. Will retry." };
     } catch (error) {
+        // sendPayout reports failures in its result; a throw here means we lost track of the call.
         console.error(`[Payout] sendPayout threw for payoutId=${payoutId}:`, error);
-        await db.collection("transactions").doc(payoutId).update({ status: 'failed' });
-        return { success: false, payoutId, message: "Payment recorded but disbursement failed. Will retry." };
+        await holdForReconciliation("Payout call failed unexpectedly.");
+        return {
+            success: false,
+            pending: true,
+            payoutId,
+            message: "The payment could not be confirmed. It is on hold for manual reconciliation; do not pay again.",
+        };
     }
+
+    if (result.outcome === 'sent') {
+        await transactionRef.update({
+            status: 'completed',
+            simulated: result.simulated,
+            updatedAt: Date.now(),
+        });
+        return {
+            success: true,
+            payoutId,
+            simulated: result.simulated,
+            message: result.simulated
+                ? "Task approved. Payout simulated: no live payment provider is configured, so no money was sent."
+                : "Payment processed successfully.",
+        };
+    }
+
+    if (result.outcome === 'rejected') {
+        console.error(`[Payout] Rejected payoutId=${payoutId}, taskId=${taskId}: ${result.message}`);
+        await revertPayout(result.message);
+        throw new functions.https.HttpsError("aborted",
+            `Payment was not sent: ${result.message} The task is back in review and no funds were deducted.`);
+    }
+
+    console.error(`[Payout] Unconfirmed payoutId=${payoutId}, taskId=${taskId}: ${result.message}`);
+    await holdForReconciliation(result.message);
+    return {
+        success: false,
+        pending: true,
+        payoutId,
+        message: "The payment could not be confirmed. It is on hold for manual reconciliation; do not pay again.",
+    };
 });

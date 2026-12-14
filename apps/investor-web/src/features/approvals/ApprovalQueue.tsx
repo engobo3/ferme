@@ -60,7 +60,11 @@ export default function ApprovalQueue() {
     const { ta } = useAppT();
     const [tasks, setTasks] = useState<any[]>([]);
     const [voucherRequests, setVoucherRequests] = useState<any[]>([]);
-    const [processingId, setProcessingId] = useState<string | null>(null);
+    // Ids with an action in flight. A Set (not a single slot) so one row
+    // finishing can never re-enable another row that is still processing.
+    const [processingIds, setProcessingIds] = useState<Set<string>>(() => new Set());
+    const [tasksError, setTasksError] = useState<string | null>(null);
+    const [vouchersError, setVouchersError] = useState<string | null>(null);
     const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
@@ -76,11 +80,19 @@ export default function ApprovalQueue() {
         const qTasks = query(collection(db, 'tasks'), where('status', '==', 'in_review'));
         const unsubTasks = onSnapshot(qTasks, (snapshot) => {
             setTasks(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+            setTasksError(null);
+        }, (error) => {
+            console.error("Tasks listener failed:", error);
+            setTasksError(error.message || error.code || 'Firestore');
         });
 
         const qVouchers = query(collection(db, 'voucher_requests'), where('status', '==', 'pending_approval'));
         const unsubVouchers = onSnapshot(qVouchers, (snapshot) => {
             setVoucherRequests(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+            setVouchersError(null);
+        }, (error) => {
+            console.error("Voucher requests listener failed:", error);
+            setVouchersError(error.message || error.code || 'Firestore');
         });
 
         return () => {
@@ -89,23 +101,43 @@ export default function ApprovalQueue() {
         };
     }, []);
 
+    const startProcessing = (id: string) =>
+        setProcessingIds(prev => new Set(prev).add(id));
+    const stopProcessing = (id: string) =>
+        setProcessingIds(prev => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+        });
+    const anyProcessing = processingIds.size > 0;
+
     const handleApprove = async (taskId: string) => {
-        setProcessingId(taskId);
+        if (processingIds.has(taskId)) return;
+        startProcessing(taskId);
         setFeedback(null);
         try {
             const approveFn = httpsCallable(functions, 'approveAndPayTask');
-            await approveFn({ taskId });
-            setFeedback({ text: ta('appr.fundsReleased'), isError: false });
+            const res = await approveFn({ taskId });
+            const data = res.data as { success?: boolean; message?: string; simulated?: boolean } | null;
+            if (data?.success !== true) {
+                // The function can report a failed payout without throwing.
+                setFeedback({ text: ta('appr.error', { message: data?.message || ta('appr.payoutFailed') }), isError: true });
+            } else if (data.simulated === true) {
+                setFeedback({ text: ta('appr.payoutSimulated'), isError: false });
+            } else {
+                setFeedback({ text: ta('appr.fundsReleased'), isError: false });
+            }
         } catch (error: any) {
             console.error("Payout Failed:", error);
             setFeedback({ text: ta('appr.error', { message: error.message || 'Cloud Function' }), isError: true });
         } finally {
-            setProcessingId(null);
+            stopProcessing(taskId);
         }
     };
 
     const handleVoucherAction = async (requestId: string, action: 'approve' | 'reject') => {
-        setProcessingId(requestId);
+        if (processingIds.has(requestId)) return;
+        startProcessing(requestId);
         setFeedback(null);
         try {
             const voucherFn = httpsCallable(functions, 'approveVoucherRequest');
@@ -124,24 +156,30 @@ export default function ApprovalQueue() {
             console.error("Voucher Action Failed:", error);
             setFeedback({ text: ta('appr.error', { message: error.message || 'Cloud Function' }), isError: true });
         } finally {
-            setProcessingId(null);
+            stopProcessing(requestId);
         }
     };
 
     const handleCreateTask = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!taskTitle.trim()) return;
+        const payoutAmount = Number(taskAmount);
+        if (taskAmount.trim() === '' || !Number.isFinite(payoutAmount) || payoutAmount < 0) {
+            setFeedback({ text: ta('appr.invalidAmount'), isError: true });
+            return;
+        }
         setCreatingTask(true);
         setFeedback(null);
         try {
-            // Look up operator uid if available
-            let operatorId = 'operateur-demo';
+            // A task must be assigned to a real operator profile — never a placeholder id.
             const opSnap = await getDocs(
                 query(collection(db, 'users'), where('role', '==', 'operator'), limit(1))
             );
-            if (!opSnap.empty) {
-                operatorId = opSnap.docs[0].id;
+            if (opSnap.empty) {
+                setFeedback({ text: ta('appr.noOperator'), isError: true });
+                return;
             }
+            const operatorId = opSnap.docs[0].id;
 
             await addDoc(collection(db, 'tasks'), {
                 title: taskTitle.trim(),
@@ -149,7 +187,7 @@ export default function ApprovalQueue() {
                 farmId: 'ferme-kikwit',
                 assignedTo: operatorId,
                 status: 'pending',
-                payoutAmount: Number(taskAmount) || 0,
+                payoutAmount,
                 payoutCurrency: taskCurrency,
                 isPaid: false,
                 evidence: [],
@@ -268,7 +306,11 @@ export default function ApprovalQueue() {
 
             {/* Tasks Table */}
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-                {tasks.length === 0 ? (
+                {tasksError ? (
+                    <div className="p-8 text-center text-sm font-medium text-danger bg-danger-soft">
+                        {ta('appr.tasksLoadError', { message: tasksError })}
+                    </div>
+                ) : tasks.length === 0 ? (
                     <div className="py-12 flex flex-col items-center justify-center text-slate-400">
                         <span className="text-5xl mb-3">✅</span>
                         <p>{ta('appr.allCaughtUp')}</p>
@@ -350,24 +392,24 @@ export default function ApprovalQueue() {
                                                     {isHighConfidence ? (
                                                         <button
                                                             onClick={() => handleApprove(task.id)}
-                                                            disabled={!!processingId}
-                                                            className={`px-4 py-2 rounded-lg font-bold text-sm text-white shadow-md transition-all ${processingId === task.id
+                                                            disabled={anyProcessing}
+                                                            className={`px-4 py-2 rounded-lg font-bold text-sm text-white shadow-md transition-all ${processingIds.has(task.id)
                                                                 ? 'bg-slate-400 cursor-wait'
                                                                 : 'bg-gradient-to-r from-primary-bright to-primary hover:from-primary hover:to-primary-dark hover:shadow-lg ring-2 ring-primary-soft'
                                                                 }`}
                                                         >
-                                                            {processingId === task.id ? ta('appr.processing') : ta('appr.oneClickPay')}
+                                                            {processingIds.has(task.id) ? ta('appr.processing') : ta('appr.oneClickPay')}
                                                         </button>
                                                     ) : (
                                                         <button
                                                             onClick={() => handleApprove(task.id)}
-                                                            disabled={!!processingId}
-                                                            className={`px-4 py-2 rounded-lg font-bold text-sm text-white shadow-md transition-all ${processingId === task.id
+                                                            disabled={anyProcessing}
+                                                            className={`px-4 py-2 rounded-lg font-bold text-sm text-white shadow-md transition-all ${processingIds.has(task.id)
                                                                 ? 'bg-slate-400 cursor-wait'
                                                                 : 'bg-primary hover:bg-primary-dark hover:shadow-lg'
                                                                 }`}
                                                         >
-                                                            {processingId === task.id ? ta('appr.processing') : t('task.approvePay')}
+                                                            {processingIds.has(task.id) ? ta('appr.processing') : t('task.approvePay')}
                                                         </button>
                                                     )}
                                                 </td>
@@ -435,46 +477,63 @@ export default function ApprovalQueue() {
                     </span>
                 </div>
 
-                {voucherRequests.length === 0 ? (
+                {vouchersError ? (
+                    <div className="p-8 text-center text-sm font-medium text-danger bg-danger-soft">
+                        {ta('appr.vouchersLoadError', { message: vouchersError })}
+                    </div>
+                ) : voucherRequests.length === 0 ? (
                     <div className="p-8 text-center text-sm text-slate-400">
                         {ta('appr.noVouchers')}
                     </div>
                 ) : (
                     <div className="divide-y divide-slate-100">
-                        {voucherRequests.map(req => (
-                            <div key={req.id} className="p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50">
-                                <div className="space-y-1">
-                                    <div className="flex items-center gap-2">
-                                        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-construction-soft text-construction uppercase">
-                                            {req.category || 'supplies'}
-                                        </span>
-                                        <span className="font-bold text-slate-800">
-                                            {formatMoney(Number(req.amount || 0), asCurrency(req.currency))}
-                                        </span>
+                        {voucherRequests.map(req => {
+                            // Mobile app writes requestedBy / purpose / restrictedTo[];
+                            // older or seeded docs use operatorId / description / category.
+                            const categories: string[] = Array.isArray(req.restrictedTo) && req.restrictedTo.length > 0
+                                ? req.restrictedTo.map(String)
+                                : req.category ? [String(req.category)] : [];
+                            const isProcessing = processingIds.has(req.id);
+                            return (
+                                <div key={req.id} className="p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50">
+                                    <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {categories.map(cat => (
+                                                <span key={cat} className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-construction-soft text-construction uppercase">
+                                                    {cat}
+                                                </span>
+                                            ))}
+                                            <span className="font-bold text-slate-800">
+                                                {formatMoney(Number(req.amount || 0), asCurrency(req.currency))}
+                                            </span>
+                                        </div>
+                                        <p className="text-sm text-slate-600">{req.purpose || req.description}</p>
+                                        <p className="text-xs text-slate-400">
+                                            {ta('appr.voucherMeta', {
+                                                operator: req.requestedBy || req.operatorId || '—',
+                                                project: req.farmId || '—',
+                                            })}
+                                        </p>
                                     </div>
-                                    <p className="text-sm text-slate-600">{req.purpose}</p>
-                                    <p className="text-xs text-slate-400">
-                                        Opérateur : {req.operatorId} • Projet : {req.farmId || 'ferme-kikwit'}
-                                    </p>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            onClick={() => handleVoucherAction(req.id, 'reject')}
+                                            disabled={isProcessing}
+                                            className="px-4 py-2 rounded-lg text-xs font-bold border border-red-200 text-danger hover:bg-red-50 disabled:opacity-50"
+                                        >
+                                            {ta('appr.voucherReject')}
+                                        </button>
+                                        <button
+                                            onClick={() => handleVoucherAction(req.id, 'approve')}
+                                            disabled={isProcessing}
+                                            className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-white hover:bg-primary-dark shadow-sm disabled:opacity-50"
+                                        >
+                                            {isProcessing ? ta('appr.processing') : ta('appr.voucherApprove')}
+                                        </button>
+                                    </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        onClick={() => handleVoucherAction(req.id, 'reject')}
-                                        disabled={processingId === req.id}
-                                        className="px-4 py-2 rounded-lg text-xs font-bold border border-red-200 text-danger hover:bg-red-50 disabled:opacity-50"
-                                    >
-                                        {ta('appr.voucherReject')}
-                                    </button>
-                                    <button
-                                        onClick={() => handleVoucherAction(req.id, 'approve')}
-                                        disabled={processingId === req.id}
-                                        className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-white hover:bg-primary-dark shadow-sm disabled:opacity-50"
-                                    >
-                                        {processingId === req.id ? ta('appr.processing') : ta('appr.voucherApprove')}
-                                    </button>
-                                </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 )}
             </div>

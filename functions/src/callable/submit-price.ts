@@ -11,6 +11,9 @@ import * as admin from "firebase-admin";
  *   - Strike 1-2: Price is flagged, supplier is warned
  *   - Strike 3: Supplier account is automatically suspended
  */
+const MAX_ENTRIES = 50;
+const CURRENCY_BY_REGION: Record<string, string> = { kinshasa: 'CDF', cotonou: 'XOF' };
+
 export const submitSupplierPrice = functions.https.onCall(async (data, context) => {
     if (!context.auth) {
         throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
@@ -20,6 +23,21 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
     if (!entries || !Array.isArray(entries) || entries.length === 0) {
         throw new functions.https.HttpsError("invalid-argument", "entries array is required");
     }
+    if (entries.length > MAX_ENTRIES) {
+        throw new functions.https.HttpsError("invalid-argument", `At most ${MAX_ENTRIES} prices per submission.`);
+    }
+    // Validate every entry before writing anything, so a bad row cannot leave a
+    // half-recorded submission or put NaN into the price book.
+    const isShortText = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+    entries.forEach((entry: any, i: number) => {
+        const price = entry?.unitPrice;
+        if (!entry || !isShortText(entry.category, 60) || !isShortText(entry.name, 120)
+            || !isShortText(entry.unit, 30)
+            || typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+            throw new functions.https.HttpsError("invalid-argument",
+                `Entry ${i + 1} is invalid: category, name, unit and a positive numeric unitPrice are required.`);
+        }
+    });
 
     const supplierId = context.auth.uid;
     const db = admin.firestore();
@@ -41,14 +59,24 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
         );
     }
 
-    const region: string =
+    // Region and currency decide which benchmark a price is checked against, so they
+    // cannot be free text from the client: an unknown region or a foreign currency
+    // would find no benchmark and skip the gouging check entirely.
+    const rawRegion =
         (typeof submittedRegion === 'string' && submittedRegion.trim()) ||
         supplier.region ||
-        supplier.businessLocation?.address ||
         'kinshasa';
-    const currency: string =
-        (typeof submittedCurrency === 'string' && submittedCurrency.trim()) ||
-        (region === 'cotonou' ? 'XOF' : 'CDF');
+    const region = String(rawRegion).toLowerCase();
+    if (!(region in CURRENCY_BY_REGION)) {
+        throw new functions.https.HttpsError("invalid-argument",
+            `Unsupported region. Expected one of: ${Object.keys(CURRENCY_BY_REGION).join(', ')}.`);
+    }
+    const currency = CURRENCY_BY_REGION[region];
+    if (typeof submittedCurrency === 'string' && submittedCurrency.trim()
+        && submittedCurrency.trim().toUpperCase() !== currency) {
+        throw new functions.https.HttpsError("invalid-argument",
+            `Prices for ${region} must be in ${currency}.`);
+    }
 
     const results: { name: string; status: string; variancePercent?: number; strikesRemaining?: number }[] = [];
     let newStrikes = 0;
@@ -78,7 +106,9 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
 
         if (!benchmarkSnap.empty) {
             const benchmark = benchmarkSnap.docs[0].data();
-            if (!benchmark.currency || benchmark.currency === currency) {
+            const avgPrice = Number(benchmark.avgPrice);
+            if ((!benchmark.currency || benchmark.currency === currency)
+                && Number.isFinite(avgPrice) && avgPrice > 0) {
                 variancePercent = ((unitPrice - benchmark.avgPrice) / benchmark.avgPrice) * 100;
 
                 if (variancePercent > 30) {
@@ -114,21 +144,26 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
         });
     }
 
-    // Anti-Gouging: Update strikes and potentially suspend
+    // Anti-Gouging: Update strikes and potentially suspend.
+    // Done in a transaction on the supplier's current strike count so two
+    // concurrent submissions cannot both slip under the suspension threshold.
+    let totalStrikes = Number(supplier.gougingStrikes) || 0;
     if (newStrikes > 0) {
-        const totalStrikes = (supplier.gougingStrikes || 0) + newStrikes;
-        const updatePayload: Record<string, any> = {
-            gougingStrikes: admin.firestore.FieldValue.increment(newStrikes),
-            lastGougingAt: admin.firestore.FieldValue.serverTimestamp(),
-        };
-
-        if (totalStrikes >= 3) {
-            updatePayload.accountStatus = 'suspended';
-            updatePayload.suspendedAt = admin.firestore.FieldValue.serverTimestamp();
-            updatePayload.suspensionReason = `Auto-suspended: ${totalStrikes} price gouging violations detected.`;
-        }
-
-        await supplierRef.update(updatePayload);
+        totalStrikes = await db.runTransaction(async (transaction) => {
+            const fresh = await transaction.get(supplierRef);
+            const strikes = (Number(fresh.data()?.gougingStrikes) || 0) + newStrikes;
+            const updatePayload: Record<string, any> = {
+                gougingStrikes: strikes,
+                lastGougingAt: admin.firestore.FieldValue.serverTimestamp(),
+            };
+            if (strikes >= 3) {
+                updatePayload.accountStatus = 'suspended';
+                updatePayload.suspendedAt = admin.firestore.FieldValue.serverTimestamp();
+                updatePayload.suspensionReason = `Auto-suspended: ${strikes} price gouging violations detected.`;
+            }
+            transaction.update(supplierRef, updatePayload);
+            return strikes;
+        });
 
         // Log the violation to audit trail
         await db.collection("audit_logs").add({
@@ -141,7 +176,6 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
         });
     }
 
-    const totalStrikes = (supplier.gougingStrikes || 0) + newStrikes;
     return {
         success: true,
         message: `${entries.length} prices submitted`,

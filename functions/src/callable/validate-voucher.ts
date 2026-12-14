@@ -13,8 +13,13 @@ export const validateVoucher = functions.https.onCall(async (data, context) => {
     }
 
     const { voucherId, amount, items } = data;
-    if (!voucherId || !amount) {
-        throw new functions.https.HttpsError("invalid-argument", "voucherId and amount are required");
+    if (!voucherId || typeof voucherId !== 'string') {
+        throw new functions.https.HttpsError("invalid-argument", "voucherId is required");
+    }
+    // A negative amount would raise the voucher's remaining value, and a string
+    // would be concatenated instead of added: accept positive finite numbers only.
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+        throw new functions.https.HttpsError("invalid-argument", "amount must be a positive number");
     }
 
     const supplierId = context.auth.uid;
@@ -47,6 +52,14 @@ export const validateVoucher = functions.https.onCall(async (data, context) => {
         if (Date.now() > expiresAtMs) {
             transaction.update(voucherRef, { status: 'expired' });
             throw new functions.https.HttpsError("failed-precondition", "Voucher has expired");
+        }
+
+        // Only supplier accounts redeem vouchers
+        if (supplier.role !== 'supplier') {
+            throw new functions.https.HttpsError("permission-denied", "Only suppliers can redeem vouchers");
+        }
+        if (supplier.accountStatus === 'suspended') {
+            throw new functions.https.HttpsError("permission-denied", "Supplier account is suspended");
         }
 
         // Supplier approval check

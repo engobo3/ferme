@@ -15,7 +15,7 @@ interface SensorTelemetry {
 interface AlertItem {
     id: string;
     sensorType: string;
-    severity: 'warning' | 'critical';
+    severity: 'info' | 'warning' | 'critical';
     message: string;
     timestamp: number;
     acknowledged: boolean;
@@ -28,10 +28,64 @@ const DEFAULT_TELEMETRY: SensorTelemetry[] = [
     { id: 't4', sensorType: 'power-status', value: 1, unit: 'ON (Solaire)', timestamp: Date.now() },
 ];
 
+/** How many alerts to fetch (sorted client-side) and how many to display. */
+const ALERTS_FETCH_LIMIT = 30;
+const ALERTS_DISPLAY_LIMIT = 10;
+
+/**
+ * Normalise a stored timestamp to milliseconds. Legacy docs hold a number,
+ * newer ones a Firestore Timestamp (toMillis()); a missing value sorts last.
+ */
+function toMillis(value: any): number {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (value && typeof value.toMillis === 'function') {
+        const ms = value.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+    }
+    if (value && typeof value.seconds === 'number') return value.seconds * 1000;
+    return 0;
+}
+
+/** Legacy docs use the field `type` and the value `water_level`. */
+function normaliseSensorType(data: any): string {
+    const raw = String(data.sensorType ?? data.type ?? '').trim();
+    if (raw === 'water_level') return 'water-level';
+    return raw || 'unknown';
+}
+
+const SENSOR_META: Record<string, { labelKey: AppStringKey; icon: string }> = {
+    'temperature': { labelKey: 'watch.sensorTemperature', icon: '🌡️' },
+    'humidity': { labelKey: 'watch.sensorHumidity', icon: '💧' },
+    'water-level': { labelKey: 'watch.sensorWaterLevel', icon: '🚰' },
+    'ammonia': { labelKey: 'watch.sensorAmmonia', icon: '🧪' },
+    'power-status': { labelKey: 'watch.sensorPower', icon: '☀️' },
+    'unknown': { labelKey: 'watch.sensorUnknown', icon: '📟' },
+};
+
+const SEVERITY_KEYS: Record<AlertItem['severity'], AppStringKey> = {
+    info: 'watch.severityInfo',
+    warning: 'watch.severityWarning',
+    critical: 'watch.severityCritical',
+};
+
+function DemoBadge({ label }: { label: string }) {
+    return (
+        <span className="inline-block text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-construction-faint text-construction border border-construction-soft">
+            {label}
+        </span>
+    );
+}
+
 export default function Watchtower() {
     const { ta } = useAppT();
-    const [telemetry, setTelemetry] = useState<SensorTelemetry[]>(DEFAULT_TELEMETRY);
+    // null = no real reading has arrived (empty collection or listener error): demo values are shown.
+    const [liveTelemetry, setLiveTelemetry] = useState<SensorTelemetry[] | null>(null);
     const [alerts, setAlerts] = useState<AlertItem[]>([]);
+    const [readingsError, setReadingsError] = useState<string | null>(null);
+    const [alertsError, setAlertsError] = useState<string | null>(null);
+
+    const telemetry = liveTelemetry ?? DEFAULT_TELEMETRY;
+    const isDemoTelemetry = liveTelemetry === null;
 
     const cameras: { id: number; nameKey: AppStringKey; status: 'online' | 'offline'; lat: string }[] = [
         { id: 1, nameKey: 'watch.camGate', status: 'online', lat: '120ms' },
@@ -46,44 +100,56 @@ export default function Watchtower() {
         const unsubReadings = onSnapshot(
             query(collection(db, 'sensor_readings'), orderBy('timestamp', 'desc'), limit(8)),
             (snap) => {
-                if (!snap.empty) {
-                    const latestByType = new Map<string, SensorTelemetry>();
-                    snap.docs.forEach(d => {
-                        const data = d.data();
-                        if (!latestByType.has(data.sensorType)) {
-                            latestByType.set(data.sensorType, {
-                                id: d.id,
-                                sensorType: data.sensorType,
-                                value: Number(data.value ?? 0),
-                                unit: data.unit || '',
-                                timestamp: Number(data.timestamp || Date.now()),
-                            });
-                        }
-                    });
-                    setTelemetry(Array.from(latestByType.values()));
-                }
+                setReadingsError(null);
+                const readings: SensorTelemetry[] = snap.docs.map(d => {
+                    const data = d.data();
+                    return {
+                        id: d.id,
+                        sensorType: normaliseSensorType(data),
+                        value: Number(data.value ?? 0),
+                        unit: data.unit || '',
+                        timestamp: toMillis(data.timestamp),
+                    };
+                });
+                // Newest first by normalised time, then keep the latest reading per sensor.
+                readings.sort((x, y) => y.timestamp - x.timestamp);
+                const latestByType = new Map<string, SensorTelemetry>();
+                readings.forEach(r => {
+                    if (!latestByType.has(r.sensorType)) latestByType.set(r.sensorType, r);
+                });
+                setLiveTelemetry(latestByType.size > 0 ? Array.from(latestByType.values()) : null);
             },
-            () => {}
+            (error) => {
+                console.error(error);
+                setReadingsError(error.message);
+            }
         );
 
         const unsubAlerts = onSnapshot(
-            query(collection(db, 'sensor_alerts'), orderBy('timestamp', 'desc'), limit(10)),
+            query(collection(db, 'sensor_alerts'), orderBy('timestamp', 'desc'), limit(ALERTS_FETCH_LIMIT)),
             (snap) => {
-                setAlerts(
-                    snap.docs.map(d => {
-                        const data = d.data();
-                        return {
-                            id: d.id,
-                            sensorType: data.sensorType || 'sensor',
-                            severity: data.severity === 'critical' ? 'critical' : 'warning',
-                            message: data.message || 'Alerte capteur',
-                            timestamp: Number(data.timestamp || Date.now()),
-                            acknowledged: Boolean(data.acknowledged),
-                        };
-                    })
-                );
+                setAlertsError(null);
+                const list: AlertItem[] = snap.docs.map(d => {
+                    const data = d.data();
+                    const severity: AlertItem['severity'] =
+                        data.severity === 'critical' || data.severity === 'info' ? data.severity : 'warning';
+                    return {
+                        id: d.id,
+                        sensorType: normaliseSensorType(data),
+                        severity,
+                        // Empty message: the translated default is applied at render time.
+                        message: typeof data.message === 'string' ? data.message : '',
+                        timestamp: toMillis(data.timestamp),
+                        acknowledged: Boolean(data.acknowledged),
+                    };
+                });
+                list.sort((x, y) => y.timestamp - x.timestamp);
+                setAlerts(list.slice(0, ALERTS_DISPLAY_LIMIT));
             },
-            () => {}
+            (error) => {
+                console.error(error);
+                setAlertsError(error.message);
+            }
         );
 
         return () => {
@@ -100,13 +166,7 @@ export default function Watchtower() {
         }
     };
 
-    const sensorLabels: Record<string, { label: string; icon: string }> = {
-        'temperature': { label: 'Température poulailler', icon: '🌡️' },
-        'humidity': { label: 'Humidité relative', icon: '💧' },
-        'water-level': { label: 'Château d’eau', icon: '🚰' },
-        'ammonia': { label: 'Ammoniac (NH3)', icon: '🧪' },
-        'power-status': { label: 'Alimentation solaire', icon: '☀️' },
-    };
+    const listenerError = readingsError || alertsError;
 
     return (
         <div className="flex flex-col h-full gap-6">
@@ -117,7 +177,10 @@ export default function Watchtower() {
                         <span className="text-2xl animate-pulse">📡</span>
                     </div>
                     <div>
-                        <h2 className="text-lg font-bold">{ta('watch.hubTitle')}</h2>
+                        <h2 className="text-lg font-bold flex items-center gap-2 flex-wrap">
+                            {ta('watch.hubTitle')}
+                            <DemoBadge label={ta('watch.demoPreview')} />
+                        </h2>
                         <div className="flex items-center gap-2 text-sm text-green-400">
                             <span className="w-2 h-2 bg-primary-bright rounded-full"></span>
                             {ta('watch.signalStrong')}
@@ -143,17 +206,28 @@ export default function Watchtower() {
 
             {/* IoT Telemetry Strip */}
             <div className="space-y-3">
-                <h3 className="text-slate-500 font-bold uppercase text-xs tracking-wider">{ta('watch.iotTelemetry')}</h3>
+                <h3 className="text-slate-500 font-bold uppercase text-xs tracking-wider flex items-center gap-2 flex-wrap">
+                    {ta('watch.iotTelemetry')}
+                    {isDemoTelemetry && <DemoBadge label={ta('watch.demoData')} />}
+                </h3>
+                {listenerError && (
+                    <p role="alert" className="p-3 rounded text-xs font-medium bg-danger-soft text-danger">
+                        {ta('watch.listenerError', { message: listenerError })}
+                    </p>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     {telemetry.map(item => {
-                        const meta = sensorLabels[item.sensorType] || { label: item.sensorType, icon: '📟' };
+                        const known = SENSOR_META[item.sensorType];
+                        const meta = known
+                            ? { label: ta(known.labelKey), icon: known.icon }
+                            : { label: item.sensorType, icon: '📟' };
                         return (
                             <div key={item.id} className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex items-center gap-3">
                                 <span className="text-2xl">{meta.icon}</span>
                                 <div>
                                     <p className="text-xs text-slate-500">{meta.label}</p>
                                     <p className="text-lg font-bold text-slate-800 font-mono">
-                                        {item.sensorType === 'power-status' ? (item.value === 1 ? 'EN LIGNE' : 'COUPURE') : `${item.value} ${item.unit}`}
+                                        {item.sensorType === 'power-status' ? (item.value === 1 ? ta('watch.powerOn') : ta('watch.powerOff')) : `${item.value} ${item.unit}`}
                                     </p>
                                 </div>
                             </div>
@@ -177,12 +251,14 @@ export default function Watchtower() {
                                         ? 'bg-slate-50 border-slate-200 text-slate-500'
                                         : alert.severity === 'critical'
                                             ? 'bg-red-50 border-red-200 text-red-800'
+                                            : alert.severity === 'info'
+                                                ? 'bg-info-soft/50 border-info-soft text-info'
                                             : 'bg-construction-faint border-construction-soft text-construction'
                                 }`}
                             >
                                 <div className="text-xs">
-                                    <span className="font-bold uppercase mr-2">[{alert.severity}]</span>
-                                    <span>{alert.message}</span>
+                                    <span className="font-bold uppercase mr-2">[{ta(SEVERITY_KEYS[alert.severity])}]</span>
+                                    <span>{alert.message || ta('watch.sensorAlertDefault')}</span>
                                 </div>
                                 {!alert.acknowledged ? (
                                     <button
@@ -208,11 +284,11 @@ export default function Watchtower() {
                         <div className="absolute inset-0 bg-slate-800 flex items-center justify-center">
                             <span className="text-slate-600 text-6xl">🎥</span>
                             <p className="absolute bottom-4 left-4 text-white font-mono bg-black/50 px-2 rounded">
-                                {ta('watch.live')}: {(() => { const cam = cameras.find(c => c.id === selectedCam); return cam ? ta(cam.nameKey) : ''; })()}
+                                {ta('watch.previewLabel')}: {(() => { const cam = cameras.find(c => c.id === selectedCam); return cam ? ta(cam.nameKey) : ''; })()}
                             </p>
-                            <div className="absolute top-4 right-4 flex gap-2">
-                                <span className="w-3 h-3 bg-red-600 rounded-full animate-pulse"></span>
-                                <span className="text-red-500 text-xs font-bold font-mono">REC</span>
+                            <div className="absolute top-4 right-4 flex items-center gap-2">
+                                <DemoBadge label={ta('watch.demoPreview')} />
+                                <span className="text-slate-400 text-xs font-bold font-mono">{ta('watch.noStream')}</span>
                             </div>
                         </div>
                     ) : (
@@ -222,7 +298,10 @@ export default function Watchtower() {
 
                 {/* Camera List */}
                 <div className="col-span-12 lg:col-span-4 flex flex-col gap-4">
-                    <h3 className="text-slate-500 font-bold uppercase text-xs tracking-wider">{ta('watch.activeFeeds')}</h3>
+                    <h3 className="text-slate-500 font-bold uppercase text-xs tracking-wider flex items-center gap-2 flex-wrap">
+                        {ta('watch.activeFeeds')}
+                        <DemoBadge label={ta('watch.demoPreview')} />
+                    </h3>
                     {cameras.map((cam) => (
                         <button
                             key={cam.id}

@@ -36,9 +36,8 @@ export default function LoginPage() {
                 await signInWithEmailAndPassword(auth, email, password);
             } else {
                 const cred = await createUserWithEmailAndPassword(auth, email, password);
-                if (displayName.trim()) {
-                    await updateProfile(cred.user, { displayName: displayName.trim() });
-                }
+                // Write the profile first: the dashboard gate depends on it, and the
+                // rules accept exactly these fields for a self-created funder.
                 await setDoc(doc(db, 'users', cred.user.uid), {
                     uid: cred.user.uid,
                     displayName: displayName.trim() || email.split('@')[0],
@@ -47,6 +46,14 @@ export default function LoginPage() {
                     createdAt: Date.now(),
                     updatedAt: Date.now(),
                 });
+                if (displayName.trim()) {
+                    try {
+                        await updateProfile(cred.user, { displayName: displayName.trim() });
+                    } catch (profileErr) {
+                        // Cosmetic only — the Firestore profile above is the source of truth.
+                        console.warn('updateProfile failed:', profileErr);
+                    }
+                }
             }
         } catch (err: any) {
             const code = err?.code;

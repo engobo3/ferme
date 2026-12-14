@@ -56,8 +56,10 @@ service cloud.firestore {
       // Those change only through Cloud Functions or an admin.
       allow update: if (isOwner(userId) && !touchesProtectedUserFields())
         || hasRole('admin');
-      // Public profiles allowed for admins
-      allow list: if hasRole('admin');
+      // Admins can list everyone. Funders can list operators only (needed to
+      // assign a task); the query must filter on role == 'operator'.
+      allow list: if hasRole('admin')
+        || (hasRole('funder') && resource.data.role == 'operator');
       // Users can create their own profile on sign-up (doc ID must match auth UID).
       // Self-registration is limited to funder/supplier with no starting balance.
       allow create: if (isOwner(userId) && isValidSelfSignup(request.resource.data))

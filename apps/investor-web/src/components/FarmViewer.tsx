@@ -1,8 +1,9 @@
 // web/components/FarmViewer.tsx
 "use client";
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import Map, { Source, Layer } from 'react-map-gl/mapbox';
 import type { FillLayerSpecification, LineLayerSpecification } from 'mapbox-gl';
+import * as turf from '@turf/turf';
 import { db } from '../lib/firebase';
 import { collection, onSnapshot, query } from 'firebase/firestore';
 import 'mapbox-gl/dist/mapbox-gl.css';
@@ -10,6 +11,11 @@ import { useAppT } from '../lib/i18n';
 
 // Mapbox token from environment variable
 const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || '';
+
+/** Truth gap: walked area differs from the target area by more than this fraction… */
+const TRUTH_GAP_AREA_RATIO = 0.1;
+/** …or any walked vertex lies more than this many metres outside the target polygon. */
+const TRUTH_GAP_OUTSIDE_METERS = 50;
 
 /** Ensure a GeoJSON ring is closed (first coord == last coord). */
 function ensureRingClosure(coords: number[][]) {
@@ -21,21 +27,48 @@ function ensureRingClosure(coords: number[][]) {
     }
 }
 
+/** Read a stored coordinate; null / '' / objects become NaN instead of 0. */
+function toCoordNumber(v: unknown): number {
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string' && v.trim() !== '') return Number(v);
+    return NaN;
+}
+
+function isValidLngLat(lng: number, lat: number): boolean {
+    return Number.isFinite(lng) && Number.isFinite(lat) && lng >= -180 && lng <= 180 && lat >= -90 && lat <= 90;
+}
+
+/**
+ * Build a closed [lng, lat] ring from raw positions, skipping any vertex that is
+ * not finite or out of range. Returns null when fewer than 3 valid vertices remain,
+ * so bad data can never reach the map.
+ */
+function buildRing(positions: number[][]): number[][] | null {
+    const ring = positions.filter(c => isValidLngLat(c[0], c[1]));
+    if (ring.length < 3) return null;
+    ensureRingClosure(ring);
+    return ring;
+}
+
+/** Extract [lng, lat][] from targetBoundary ({latitude,longitude}[]). */
+function extractTargetRing(task: any): number[][] | null {
+    if (Array.isArray(task.targetBoundary) && task.targetBoundary.length > 2) {
+        return buildRing(task.targetBoundary.map((p: any) => [toCoordNumber(p?.longitude), toCoordNumber(p?.latitude)]));
+    }
+    return null;
+}
+
 /** Extract [lng, lat][] from either realityBoundary ({latitude,longitude}[]) or geojson string/object. */
 function extractRealityRing(task: any): number[][] | null {
     if (Array.isArray(task.realityBoundary) && task.realityBoundary.length > 2) {
-        const ring = task.realityBoundary.map((p: any) => [Number(p.longitude), Number(p.latitude)]);
-        ensureRingClosure(ring);
-        return ring;
+        return buildRing(task.realityBoundary.map((p: any) => [toCoordNumber(p?.longitude), toCoordNumber(p?.latitude)]));
     }
     if (task.geojson) {
         try {
             const parsed = typeof task.geojson === 'string' ? JSON.parse(task.geojson) : task.geojson;
             const ring = parsed?.geometry?.coordinates?.[0] || parsed?.coordinates?.[0];
             if (Array.isArray(ring) && ring.length > 2) {
-                const copy = ring.map((c: number[]) => [Number(c[0]), Number(c[1])]);
-                ensureRingClosure(copy);
-                return copy;
+                return buildRing(ring.map((c: any) => [toCoordNumber(c?.[0]), toCoordNumber(c?.[1])]));
             }
         } catch {
             // Ignore malformed GeoJSON
@@ -44,33 +77,56 @@ function extractRealityRing(task: any): number[][] | null {
     return null;
 }
 
+/**
+ * Real comparison of a walked ring against the target ring: a gap exists when the
+ * areas differ by more than TRUTH_GAP_AREA_RATIO, or when a walked vertex lies more
+ * than TRUTH_GAP_OUTSIDE_METERS outside the target polygon.
+ */
+function hasTruthGap(target: number[][], reality: number[][]): boolean {
+    try {
+        const targetPoly = turf.polygon([target]);
+        const targetArea = turf.area(targetPoly);
+        const realityArea = turf.area(turf.polygon([reality]));
+        if (targetArea > 0 && Math.abs(realityArea - targetArea) / targetArea > TRUTH_GAP_AREA_RATIO) {
+            return true;
+        }
+        const targetEdge = turf.lineString(target);
+        return reality.some(c => {
+            const pt = turf.point(c);
+            return !turf.booleanPointInPolygon(pt, targetPoly)
+                && turf.pointToLineDistance(pt, targetEdge, { units: 'meters' }) > TRUTH_GAP_OUTSIDE_METERS;
+        });
+    } catch {
+        // Degenerate geometry cannot be compared; do not raise a false alarm.
+        return false;
+    }
+}
+
 export default function FarmViewer({ userId }: { userId: string }) {
     const { ta } = useAppT();
     const [tasks, setTasks] = useState<any[]>([]);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [viewState, setViewState] = useState({
         latitude: -5.041, // Kikwit / Kinshasa default
         longitude: 18.816,
         zoom: 15
     });
+    // Centre only once, so later task updates do not snap the map back while the user pans.
+    const hasCentredRef = useRef(false);
 
     useEffect(() => {
         const q = query(collection(db, 'tasks'));
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             setTasks(data);
+            setLoadError(null);
 
-            // Auto-center on the first task that has boundary coordinates
+            if (hasCentredRef.current) return;
+            // Auto-center on the first task that has valid boundary coordinates
             for (const t of data as any[]) {
-                if (Array.isArray(t.targetBoundary) && t.targetBoundary.length > 0) {
-                    setViewState(prev => ({
-                        ...prev,
-                        latitude: Number(t.targetBoundary[0].latitude),
-                        longitude: Number(t.targetBoundary[0].longitude),
-                    }));
-                    break;
-                }
-                const ring = extractRealityRing(t);
-                if (ring && ring.length > 0) {
+                const ring = extractTargetRing(t) || extractRealityRing(t);
+                if (ring) {
+                    hasCentredRef.current = true;
                     setViewState(prev => ({
                         ...prev,
                         latitude: ring[0][1],
@@ -79,20 +135,22 @@ export default function FarmViewer({ userId }: { userId: string }) {
                     break;
                 }
             }
+        }, (error) => {
+            console.error(error);
+            setLoadError(error.message);
         });
         return () => unsubscribe();
     }, [userId]);
 
-    // Quick Data Mapping for Visualization
-    const geoJsonData = useMemo(() => {
+    // Quick Data Mapping for Visualization + truth gap comparison
+    const { geoJsonData, gapCount } = useMemo(() => {
         const features: any[] = [];
+        let gaps = 0;
 
         tasks.forEach(task => {
             // LAYER 1: LEGAL (Blue) - "Surveyor's Import"
-            if (task.targetBoundary?.length > 2) {
-                const coords = task.targetBoundary.map((p: any) => [Number(p.longitude), Number(p.latitude)]);
-                ensureRingClosure(coords);
-
+            const coords = extractTargetRing(task);
+            if (coords) {
                 features.push({
                     type: 'Feature',
                     properties: { type: 'legal', id: task.id, title: task.title },
@@ -109,18 +167,23 @@ export default function FarmViewer({ userId }: { userId: string }) {
                     geometry: { type: 'Polygon', coordinates: [rCoords] }
                 });
             }
+
+            if (coords && rCoords && hasTruthGap(coords, rCoords)) {
+                gaps += 1;
+            }
         });
 
         return {
-            type: 'FeatureCollection',
-            features
+            geoJsonData: {
+                type: 'FeatureCollection',
+                features
+            },
+            gapCount: gaps
         };
     }, [tasks]);
 
     // Truth Gap Alert Logic
-    const activeAlert = useMemo(() => {
-        return tasks.some(t => t.targetBoundary?.length > 2 && extractRealityRing(t) !== null);
-    }, [tasks]);
+    const activeAlert = gapCount > 0;
 
     const legalStyle: Omit<FillLayerSpecification, 'source'> = {
         id: 'legal-fill',
@@ -206,12 +269,14 @@ export default function FarmViewer({ userId }: { userId: string }) {
                         />
                         <circle cx="85" cy="68" r="4" fill="#10B981" />
                         <text x="95" y="88" fill="#E2E8F0" fontSize="11" fontFamily="monospace">
-                            Ferme de Kikwit ({viewState.latitude.toFixed(3)}, {viewState.longitude.toFixed(3)})
-                        </text>
-                        <text x="95" y="106" fill="#94A3B8" fontSize="10" fontFamily="monospace">
-                            {geoJsonData.features.length} polygone(s) GPS synchronisé(s)
+                            {ta('viewer.demoBadge')}
                         </text>
                     </svg>
+                    <div className="absolute top-4 right-4 max-w-xs bg-white/90 text-gray-700 p-3 rounded-xl text-xs shadow-sm border border-gray-200">
+                        <p className="font-bold uppercase mb-1">{ta('viewer.demoBadge')}</p>
+                        <p>{ta('viewer.demoPreview')}</p>
+                        <p className="mt-1 text-gray-500">{ta('viewer.realPolygonCount', { count: geoJsonData.features.length })}</p>
+                    </div>
                 </div>
             )}
 
@@ -220,8 +285,20 @@ export default function FarmViewer({ userId }: { userId: string }) {
                     <span className="text-2xl">&#9888;&#65039;</span>
                     <div>
                         <p className="font-bold text-sm">{ta('map.truthGap')}</p>
-                        <p className="text-xs opacity-90">{ta('map.truthGapDesc')}</p>
+                        <p className="text-xs opacity-90">
+                            {ta('viewer.truthGapCount', {
+                                count: gapCount,
+                                percent: TRUTH_GAP_AREA_RATIO * 100,
+                                meters: TRUTH_GAP_OUTSIDE_METERS,
+                            })}
+                        </p>
                     </div>
+                </div>
+            )}
+
+            {loadError && (
+                <div role="alert" className="absolute bottom-4 right-4 max-w-xs bg-danger-soft text-danger p-3 rounded-xl text-xs font-medium z-10 shadow-sm">
+                    {ta('viewer.loadError', { message: loadError })}
                 </div>
             )}
 

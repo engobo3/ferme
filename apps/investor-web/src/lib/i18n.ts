@@ -145,7 +145,7 @@ const fr = {
     'survey.parsing': 'Analyse de {name}…',
     'survey.invalidXml': 'Structure de fichier XML/KML invalide.',
     'survey.unsupported': 'Format non pris en charge. Utilisez .kml ou .gpx.',
-    'survey.noPolygon': 'Aucun polygone trouvé dans le fichier.',
+    'survey.noPolygon': 'Aucun polygone ni tracé trouvé dans le fichier.',
     'survey.parsed': 'Fichier analysé. Superficie calculée : {area} ha.',
     'survey.uploading': 'Envoi vers le registre principal…',
     'survey.success': 'Limite importée avec succès !',
@@ -157,13 +157,25 @@ const fr = {
     'survey.calculatedArea': 'Superficie calculée :',
     'survey.confirmSave': 'Confirmer et enregistrer la limite',
     'survey.saving': 'Enregistrement…',
-    'survey.updateNote': 'Ceci mettra à jour la limite légale de cette parcelle.',
+    'survey.updateNote':
+        'Ceci crée une nouvelle tâche de levé avec cette limite comme référence. Les limites déjà enregistrées ne sont pas modifiées.',
+    'survey.tooLarge': 'Fichier trop volumineux (5 Mo maximum).',
+    'survey.invalidCoords': 'Le fichier contient des coordonnées invalides (longitude ou latitude hors limites).',
+    'survey.tooFewPoints': 'La limite doit comporter au moins 3 points distincts.',
+    'survey.zeroArea': 'La superficie calculée est nulle : ce tracé ne délimite pas une parcelle.',
 
     // Farm viewer (map overlay)
     'map.truthGap': 'ÉCART DE VÉRITÉ DÉTECTÉ',
     'map.truthGapDesc': 'La réalité (rouge) contredit la limite légale (bleu).',
     'map.legalBoundary': 'Limite légale (import géomètre)',
     'map.reality': 'Réalité (GPS terrain)',
+    'viewer.truthGapCount':
+        '{count} parcelle(s) : écart de surface de plus de {percent} % ou point relevé à plus de {meters} m hors de la limite légale.',
+    'viewer.demoBadge': 'Démo',
+    'viewer.demoPreview':
+        'Aperçu illustratif : la carte n’est pas configurée (jeton Mapbox manquant). Ces polygones ne représentent pas votre ferme.',
+    'viewer.realPolygonCount': '{count} polygone(s) réel(s) chargé(s), non affiché(s) dans cet aperçu.',
+    'viewer.loadError': 'Impossible de charger les parcelles : {message}',
 
     // Extended Approvals & Voucher Requests & Task Creation
     'appr.viewEvidence': 'Voir preuves',
@@ -186,6 +198,42 @@ const fr = {
     'appr.voucherReject': 'Rejeter',
     'appr.voucherApprovedMsg': 'Bon d’achat émis : {code}',
     'appr.voucherRejectedMsg': 'Demande de bon rejetée.',
+    'appr.payoutSimulated': 'Paiement simulé — aucun argent n’a été envoyé.',
+    'appr.payoutFailed': 'Le paiement n’a pas abouti.',
+    'appr.noOperator': 'Aucun opérateur enregistré — impossible d’assigner la tâche.',
+    'appr.invalidAmount': 'Montant invalide : saisissez un nombre supérieur ou égal à 0.',
+    'appr.tasksLoadError': 'Impossible de charger les tâches en attente : {message}',
+    'appr.vouchersLoadError': 'Impossible de charger les demandes de bons : {message}',
+    'appr.voucherMeta': 'Opérateur : {operator} • Projet : {project}',
+
+    // Price review panel
+    'price.demoBanner': 'Données de démonstration — ces prix sont des exemples, pas des soumissions réelles.',
+    'price.demoBadge': 'Démo',
+    'price.loadError': 'Impossible de charger les prix fournisseurs. Les données affichées ne sont pas à jour.',
+    'price.empty': 'Aucun prix fournisseur soumis pour le moment.',
+    'price.flaggedLow': 'Prix anormalement bas',
+    'price.noBenchmark': 'Pas de référence pour cette région/devise',
+    'price.actionError': 'Erreur lors de la validation du prix.',
+
+    // Material tracker
+    'mat.demoBanner': 'Données de démonstration — ces fiches sont un aperçu, pas des matériaux réels.',
+    'mat.loadError': 'Impossible de charger les matériaux. Les données affichées ne sont pas à jour.',
+
+    // Project cost summary
+    'cost.demoBanner': 'Données de démonstration — ces montants sont un aperçu, pas les coûts réels du chantier.',
+    'cost.loadError': 'Impossible de charger les données du chantier. Les montants affichés ne sont pas à jour.',
+    'cost.noBenchmark': 'Pas de référence',
+
+    // Financial widget (extended)
+    'fin.roiUnavailable': 'Rendement : pas encore disponible',
+    'fin.loadError': 'Impossible de charger les données financières.',
+
+    // Access gate (page.tsx)
+    'auth.accessTitle': 'Accès non disponible',
+    'auth.signedInAs': 'Connecté en tant que {email}',
+    'auth.noProfile': 'Aucun profil n’est encore associé à ce compte. Si vous venez de créer votre compte, réessayez dans un instant ; sinon, contactez l’assistance.',
+    'auth.notInvestor': 'Ce compte n’est pas un compte investisseur. Cet espace est réservé aux investisseurs.',
+    'auth.profileError': 'Impossible de vérifier votre profil. Déconnectez-vous puis réessayez.',
 
     // Construction Dashboard
     'const.overviewTab': 'Vue d’ensemble',
@@ -231,6 +279,23 @@ const fr = {
     'watch.noAlerts': 'Aucune alerte active sur le site',
     'watch.acknowledge': 'Acquitter',
     'watch.acknowledged': 'Acquittée',
+    'watch.demoData': 'Données de démonstration',
+    'watch.demoPreview': 'Aperçu de démonstration',
+    'watch.previewLabel': 'APERÇU',
+    'watch.noStream': 'AUCUN FLUX',
+    'watch.listenerError': 'Impossible de charger les données des capteurs : {message}',
+    'watch.sensorTemperature': 'Température poulailler',
+    'watch.sensorHumidity': 'Humidité relative',
+    'watch.sensorWaterLevel': 'Château d’eau',
+    'watch.sensorAmmonia': 'Ammoniac (NH3)',
+    'watch.sensorPower': 'Alimentation solaire',
+    'watch.sensorUnknown': 'Capteur non identifié',
+    'watch.powerOn': 'EN LIGNE',
+    'watch.powerOff': 'COUPURE',
+    'watch.sensorAlertDefault': 'Alerte capteur',
+    'watch.severityInfo': 'info',
+    'watch.severityWarning': 'avertissement',
+    'watch.severityCritical': 'critique',
 
     // Extended Legal Tools (Digital Deeds)
     'legal.deedsTab': 'Actes numériques (GeoJSON)',
@@ -239,6 +304,16 @@ const fr = {
     'legal.generateDeed': 'Générer l’acte numérique',
     'legal.downloadGeoJson': 'Télécharger .geojson',
     'legal.noMeasuredTasks': 'Aucune tâche avec relevé GPS disponible.',
+    'legal.comingSoon': 'Bientôt disponible',
+    'legal.vaultComingSoonDesc':
+        'Le coffre à documents n’est pas encore en service : aucun fichier ne peut être téléversé ni conservé pour le moment.',
+    'legal.exampleDocs': 'Exemples d’affichage (aucun document réel conservé)',
+    'legal.exampleBadge': 'Exemple',
+    'legal.deedServerError': 'Le serveur n’a pas pu générer l’acte : {message}',
+    'legal.deedBadResponse': 'Réponse inattendue du serveur. Aucun fichier n’a été généré.',
+    'legal.deedBadGeojson': 'Le relevé enregistré pour cette tâche est illisible. Aucun fichier n’a été généré.',
+    'legal.deedInvalidBoundary':
+        'La limite de cette tâche est invalide (au moins 3 points distincts requis). Aucun fichier n’a été généré.',
 } as const;
 
 export type AppStringKey = keyof typeof fr;
@@ -371,7 +446,7 @@ const en: Record<AppStringKey, string> = {
     'survey.parsing': 'Parsing {name}…',
     'survey.invalidXml': 'Invalid XML/KML file structure.',
     'survey.unsupported': 'Unsupported format. Use .kml or .gpx.',
-    'survey.noPolygon': 'No polygon found in file.',
+    'survey.noPolygon': 'No polygon or track found in file.',
     'survey.parsed': 'File parsed. Calculated area: {area} ha.',
     'survey.uploading': 'Uploading to master record…',
     'survey.success': 'Success! Boundary imported.',
@@ -383,12 +458,24 @@ const en: Record<AppStringKey, string> = {
     'survey.calculatedArea': 'Calculated area:',
     'survey.confirmSave': 'Confirm & save boundary',
     'survey.saving': 'Saving…',
-    'survey.updateNote': 'This will update the legal boundary for this plot.',
+    'survey.updateNote':
+        'This creates a new survey task with this boundary as its target. Boundaries already saved are not changed.',
+    'survey.tooLarge': 'File too large (5 MB maximum).',
+    'survey.invalidCoords': 'The file contains invalid coordinates (longitude or latitude out of range).',
+    'survey.tooFewPoints': 'The boundary needs at least 3 distinct points.',
+    'survey.zeroArea': 'The calculated area is zero: this path does not enclose a plot.',
 
     'map.truthGap': 'TRUTH GAP DETECTED',
     'map.truthGapDesc': 'Reality (red) conflicts with the legal boundary (blue).',
     'map.legalBoundary': 'Legal boundary (surveyor import)',
     'map.reality': 'Reality (field GPS)',
+    'viewer.truthGapCount':
+        '{count} plot(s): area differs by more than {percent}% or a walked point lies more than {meters} m outside the legal boundary.',
+    'viewer.demoBadge': 'Demo',
+    'viewer.demoPreview':
+        'Illustrative preview: the map is not configured (Mapbox token missing). These polygons are not your farm.',
+    'viewer.realPolygonCount': '{count} real polygon(s) loaded, not shown in this preview.',
+    'viewer.loadError': 'Could not load plots: {message}',
 
     'appr.viewEvidence': 'View evidence',
     'appr.hideEvidence': 'Hide',
@@ -410,6 +497,37 @@ const en: Record<AppStringKey, string> = {
     'appr.voucherReject': 'Reject',
     'appr.voucherApprovedMsg': 'Voucher issued: {code}',
     'appr.voucherRejectedMsg': 'Voucher request rejected.',
+    'appr.payoutSimulated': 'Simulated payout — no money was sent.',
+    'appr.payoutFailed': 'The payout did not go through.',
+    'appr.noOperator': 'No registered operator — the task cannot be assigned.',
+    'appr.invalidAmount': 'Invalid amount: enter a number greater than or equal to 0.',
+    'appr.tasksLoadError': 'Could not load pending tasks: {message}',
+    'appr.vouchersLoadError': 'Could not load voucher requests: {message}',
+    'appr.voucherMeta': 'Operator: {operator} • Project: {project}',
+
+    'price.demoBanner': 'Demo data — these prices are examples, not real submissions.',
+    'price.demoBadge': 'Demo',
+    'price.loadError': 'Could not load supplier prices. The data shown is not up to date.',
+    'price.empty': 'No supplier prices submitted yet.',
+    'price.flaggedLow': 'Suspiciously low price',
+    'price.noBenchmark': 'No benchmark for this region/currency',
+    'price.actionError': 'Price review failed.',
+
+    'mat.demoBanner': 'Demo data — these cards are a preview, not real materials.',
+    'mat.loadError': 'Could not load materials. The data shown is not up to date.',
+
+    'cost.demoBanner': 'Demo data — these amounts are a preview, not the real project costs.',
+    'cost.loadError': 'Could not load project data. The amounts shown are not up to date.',
+    'cost.noBenchmark': 'No benchmark',
+
+    'fin.roiUnavailable': 'Return: not yet available',
+    'fin.loadError': 'Could not load financial data.',
+
+    'auth.accessTitle': 'Access not available',
+    'auth.signedInAs': 'Signed in as {email}',
+    'auth.noProfile': 'No profile is linked to this account yet. If you just created your account, try again in a moment; otherwise contact support.',
+    'auth.notInvestor': 'This account is not an investor account. This area is reserved for investors.',
+    'auth.profileError': 'Could not verify your profile. Sign out and try again.',
 
     'const.overviewTab': 'Overview',
     'const.pricesTab': 'Price verification',
@@ -453,6 +571,23 @@ const en: Record<AppStringKey, string> = {
     'watch.noAlerts': 'No active alerts on site',
     'watch.acknowledge': 'Acknowledge',
     'watch.acknowledged': 'Acknowledged',
+    'watch.demoData': 'Demo data',
+    'watch.demoPreview': 'Demo preview',
+    'watch.previewLabel': 'PREVIEW',
+    'watch.noStream': 'NO STREAM',
+    'watch.listenerError': 'Could not load sensor data: {message}',
+    'watch.sensorTemperature': 'Poultry house temperature',
+    'watch.sensorHumidity': 'Relative humidity',
+    'watch.sensorWaterLevel': 'Water tower',
+    'watch.sensorAmmonia': 'Ammonia (NH3)',
+    'watch.sensorPower': 'Solar power',
+    'watch.sensorUnknown': 'Unidentified sensor',
+    'watch.powerOn': 'ONLINE',
+    'watch.powerOff': 'OUTAGE',
+    'watch.sensorAlertDefault': 'Sensor alert',
+    'watch.severityInfo': 'info',
+    'watch.severityWarning': 'warning',
+    'watch.severityCritical': 'critical',
 
     'legal.deedsTab': 'Digital deeds (GeoJSON)',
     'legal.deedsTitle': 'Digital Land Certificate Generator',
@@ -460,6 +595,16 @@ const en: Record<AppStringKey, string> = {
     'legal.generateDeed': 'Generate digital deed',
     'legal.downloadGeoJson': 'Download .geojson',
     'legal.noMeasuredTasks': 'No GPS-measured tasks available.',
+    'legal.comingSoon': 'Coming soon',
+    'legal.vaultComingSoonDesc':
+        'The document vault is not in service yet: no file can be uploaded or stored for now.',
+    'legal.exampleDocs': 'Display examples (no real documents stored)',
+    'legal.exampleBadge': 'Example',
+    'legal.deedServerError': 'The server could not generate the deed: {message}',
+    'legal.deedBadResponse': 'Unexpected server response. No file was generated.',
+    'legal.deedBadGeojson': 'The survey stored for this task is unreadable. No file was generated.',
+    'legal.deedInvalidBoundary':
+        'This task’s boundary is invalid (at least 3 distinct points required). No file was generated.',
 };
 
 const CATALOG: Record<Locale, Record<AppStringKey, string>> = { fr, en };

@@ -2,15 +2,85 @@
 "use client";
 import React, { useState } from 'react';
 import { kml, gpx } from '@mapbox/togeojson';
-import { DOMParser } from '@xmldom/xmldom';
 import { db } from '../lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import * as turf from '@turf/turf';
-import { useAppT } from '../lib/i18n';
+import { useAppT, type AppStringKey } from '../lib/i18n';
 
 interface StatusMessage {
     text: string;
     isError: boolean;
+}
+
+/** Largest survey file we accept (checked before the file is read). */
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+/** Error carrying an i18n key so the message is translated where it is shown. */
+class SurveyError extends Error {
+    constructor(public key: AppStringKey) {
+        super(key);
+    }
+}
+
+/** Outer ring of the first polygon in a geometry (Polygon / MultiPolygon / GeometryCollection). */
+function findPolygonRing(geometry: any): any[] | null {
+    if (!geometry) return null;
+    if (geometry.type === 'Polygon') return geometry.coordinates?.[0] ?? null;
+    if (geometry.type === 'MultiPolygon') return geometry.coordinates?.[0]?.[0] ?? null;
+    if (geometry.type === 'GeometryCollection' && Array.isArray(geometry.geometries)) {
+        for (const g of geometry.geometries) {
+            const ring = findPolygonRing(g);
+            if (ring) return ring;
+        }
+    }
+    return null;
+}
+
+/** First walked line in a geometry (LineString / MultiLineString / GeometryCollection). */
+function findLine(geometry: any): any[] | null {
+    if (!geometry) return null;
+    if (geometry.type === 'LineString') return geometry.coordinates ?? null;
+    if (geometry.type === 'MultiLineString') return geometry.coordinates?.[0] ?? null;
+    if (geometry.type === 'GeometryCollection' && Array.isArray(geometry.geometries)) {
+        for (const g of geometry.geometries) {
+            const line = findLine(g);
+            if (line) return line;
+        }
+    }
+    return null;
+}
+
+/**
+ * Validate raw [lng, lat, (alt)] positions and return a closed [lng, lat] ring.
+ * Throws a SurveyError when the data cannot be a plot boundary.
+ */
+function toValidatedRing(raw: any[]): number[][] {
+    const ring: number[][] = [];
+    for (const c of raw) {
+        const lng = Array.isArray(c) ? c[0] : NaN;
+        const lat = Array.isArray(c) ? c[1] : NaN;
+        if (
+            typeof lng !== 'number' || typeof lat !== 'number' ||
+            !Number.isFinite(lng) || !Number.isFinite(lat) ||
+            lng < -180 || lng > 180 || lat < -90 || lat > 90
+        ) {
+            throw new SurveyError('survey.invalidCoords');
+        }
+        ring.push([lng, lat]);
+    }
+
+    const distinct = new Set(ring.map(c => `${c[0]},${c[1]}`));
+    if (distinct.size < 3) {
+        throw new SurveyError('survey.tooFewPoints');
+    }
+
+    // Close the ring (a GPX track / KML path walked around the plot is open).
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (first[0] !== last[0] || first[1] !== last[1]) {
+        ring.push([first[0], first[1]]);
+    }
+    return ring;
 }
 
 export default function SurveyImporter({ userId }: { userId: string }) {
@@ -20,47 +90,69 @@ export default function SurveyImporter({ userId }: { userId: string }) {
     const [previewData, setPreviewData] = useState<{ areaHa: number, coordinates: any[] } | null>(null);
 
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
+        const input = e.target;
+        const file = input.files?.[0];
         if (!file) return;
+        // Browser-only: the native DOMParser does not exist during prerender.
+        if (typeof window === 'undefined' || typeof window.DOMParser === 'undefined') return;
 
         setLoading(true);
         setStatus({ text: ta('survey.parsing', { name: file.name }), isError: false });
         setPreviewData(null);
 
         try {
+            if (file.size > MAX_FILE_BYTES) {
+                throw new SurveyError('survey.tooLarge');
+            }
+
+            const lowerName = file.name.toLowerCase();
+            const isKml = lowerName.endsWith('.kml');
+            const isGpx = lowerName.endsWith('.gpx');
+            if (!isKml && !isGpx) {
+                throw new SurveyError('survey.unsupported');
+            }
+
             const text = await file.text();
-            const parser = new DOMParser();
+            const parser = new window.DOMParser();
             const dom = parser.parseFromString(text, 'text/xml');
 
             // Gatekeeper: Reject bad XML immediately
             if (dom.getElementsByTagName("parsererror").length > 0) {
-                throw new Error(ta('survey.invalidXml'));
+                throw new SurveyError('survey.invalidXml');
             }
 
-            let geojson: any;
-            if (file.name.endsWith('.kml')) {
-                geojson = kml(dom);
-            } else if (file.name.endsWith('.gpx')) {
-                geojson = gpx(dom);
-            } else {
-                throw new Error(ta('survey.unsupported'));
+            const geojson: any = isKml ? kml(dom) : gpx(dom);
+            const geometries: any[] = (geojson?.features ?? []).map((f: any) => f?.geometry).filter(Boolean);
+
+            // Prefer the first real polygon; otherwise a track / route / path
+            // walked around the plot is the boundary.
+            let rawRing: any[] | null = null;
+            for (const g of geometries) {
+                rawRing = findPolygonRing(g);
+                if (rawRing) break;
+            }
+            if (!rawRing) {
+                for (const g of geometries) {
+                    rawRing = findLine(g);
+                    if (rawRing) break;
+                }
+            }
+            if (!Array.isArray(rawRing)) {
+                throw new SurveyError('survey.noPolygon');
             }
 
-            // Extract the first Polygon found
-            const features = geojson.features.filter((f: any) => f.geometry.type === 'Polygon');
-            if (features.length === 0) {
-                throw new Error(ta('survey.noPolygon'));
-            }
-
-            const targetBoundary = features[0]; // Take the first one for now
+            const ring = toValidatedRing(rawRing);
 
             // Calculate Area
-            const areaSqMeters = turf.area(targetBoundary);
+            const areaSqMeters = turf.area(turf.polygon([ring]));
+            if (!Number.isFinite(areaSqMeters) || areaSqMeters <= 0) {
+                throw new SurveyError('survey.zeroArea');
+            }
             const areaHa = Number((areaSqMeters / 10000).toFixed(2));
 
             setPreviewData({
                 areaHa,
-                coordinates: targetBoundary.geometry.coordinates[0].map((coord: number[]) => ({
+                coordinates: ring.map((coord: number[]) => ({
                     longitude: coord[0],
                     latitude: coord[1]
                 }))
@@ -69,9 +161,12 @@ export default function SurveyImporter({ userId }: { userId: string }) {
             setStatus({ text: ta('survey.parsed', { area: areaHa }), isError: false });
         } catch (error: any) {
             console.error(error);
-            setStatus({ text: ta('survey.error', { message: error.message }), isError: true });
+            const message = error instanceof SurveyError ? ta(error.key) : error.message;
+            setStatus({ text: ta('survey.error', { message }), isError: true });
         } finally {
             setLoading(false);
+            // Let the same file be chosen again (otherwise `change` does not fire).
+            input.value = '';
         }
     };
 

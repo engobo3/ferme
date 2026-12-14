@@ -16,12 +16,21 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
         throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
     }
 
-    const { materialId, event, gpsLatitude, gpsLongitude, notes, photoUrl } = data;
+    const { materialId, event, notes, photoUrl } = data;
+    // The mobile app sends `gpsLocation: { latitude, longitude }`; older callers
+    // send top-level gpsLatitude / gpsLongitude. Accept both.
+    const gpsLatitude = data.gpsLatitude ?? data.gpsLocation?.latitude;
+    const gpsLongitude = data.gpsLongitude ?? data.gpsLocation?.longitude;
 
-    if (!materialId || !event || gpsLatitude === undefined || gpsLongitude === undefined) {
+    if (!materialId || typeof materialId !== 'string' || !event) {
+        throw new functions.https.HttpsError("invalid-argument", "materialId and event are required.");
+    }
+    if (typeof gpsLatitude !== 'number' || typeof gpsLongitude !== 'number'
+        || !Number.isFinite(gpsLatitude) || !Number.isFinite(gpsLongitude)
+        || Math.abs(gpsLatitude) > 90 || Math.abs(gpsLongitude) > 180) {
         throw new functions.https.HttpsError(
             "invalid-argument",
-            "materialId, event, gpsLatitude, gpsLongitude are required."
+            "A valid GPS position (gpsLatitude, gpsLongitude or gpsLocation) is required."
         );
     }
 
@@ -32,6 +41,13 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
 
     const userId = context.auth.uid;
     const db = admin.firestore();
+
+    // Only site staff and investors log chain-of-custody events (not suppliers).
+    const callerDoc = await db.collection("users").doc(userId).get();
+    const callerRole = callerDoc.data()?.role;
+    if (!['operator', 'admin', 'funder'].includes(callerRole)) {
+        throw new functions.https.HttpsError("permission-denied", "You are not allowed to log material events.");
+    }
 
     // Fetch the material
     const materialRef = db.collection("materials").doc(materialId);
@@ -64,18 +80,16 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
             }
         }
     }
-    if (!farmDoc) {
-        const fallbackSnap = await db.collection("farms").limit(1).get();
-        if (!fallbackSnap.empty) {
-            farmDoc = fallbackSnap.docs[0];
-        }
-    }
+    // No fallback to "some other farm": geofencing against an unrelated site would
+    // raise false theft alerts or, worse, confirm deliveries that never arrived.
+    let locationVerifiable = false;
 
     if (farmDoc && farmDoc.exists) {
         const farm = farmDoc.data()!;
         const boundary = farm.boundary || farm.targetBoundary;
 
         if (boundary && Array.isArray(boundary) && boundary.length >= 3) {
+            locationVerifiable = true;
             const insidePolygon = pointInPolygon(gpsLatitude, gpsLongitude, boundary);
             distanceFromSite = Math.round(
                 pointToPolygonDistance({ latitude: gpsLatitude, longitude: gpsLongitude }, boundary)
@@ -87,6 +101,7 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
                 theftRisk = true;
             }
         } else if (farm.location?.latitude !== undefined && farm.location?.longitude !== undefined) {
+            locationVerifiable = true;
             distanceFromSite = Math.round(
                 haversineDistance(gpsLatitude, gpsLongitude, farm.location.latitude, farm.location.longitude)
             );
@@ -106,13 +121,18 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
         verifiedBy: userId,
         gpsLocation: { latitude: gpsLatitude, longitude: gpsLongitude },
         isOnSite,
+        locationVerifiable,
         distanceFromSite: distanceFromSite ?? null,
         theftRisk,
         notes: notes || null,
         photoUrl: photoUrl || null,
     };
 
-    const nextStatus = theftRisk
+    // A theft flag is only cleared by an event that is verified on-site (or by an admin
+    // editing the record); logging "damaged" or "purchased" from anywhere must not erase it.
+    const keepTheftFlag = material.status === 'theft_risk' && !(locationVerifiable && isOnSite);
+
+    const nextStatus = theftRisk || keepTheftFlag
         ? 'theft_risk'
         : event === 'installed'
             ? 'installed'
@@ -154,7 +174,8 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
                 gpsLongitude,
             },
             acknowledged: false,
-            timestamp: now,
+            // Same type as IoT alerts (Firestore Timestamp) so both sort together.
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
         });
 
         await db.collection("audit_logs").add({
@@ -175,11 +196,16 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
     return {
         success: true,
         isOnSite,
+        locationVerifiable,
         theftRisk,
         distanceFromSite,
         message: theftRisk
             ? `WARNING: Event logged but flagged as THEFT RISK — location is off-site.`
-            : `Event "${event}" recorded successfully. Location verified on-site.`,
+            : !locationVerifiable
+                ? `Event "${event}" recorded. Location could not be verified: no site boundary is registered for this project.`
+                : isOnSite
+                    ? `Event "${event}" recorded successfully. Location verified on-site.`
+                    : `Event "${event}" recorded. Location is off-site.`,
     };
 });
 

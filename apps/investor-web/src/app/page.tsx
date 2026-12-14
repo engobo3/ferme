@@ -1,6 +1,8 @@
 "use client";
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { signOut } from 'firebase/auth';
 import { useI18n } from '@diaspora-trust/shared-ui';
+import { auth } from '../lib/firebase';
 import { useAuth } from '../components/AuthProvider';
 import LoginPage from '../components/LoginPage';
 import Sidebar from '../components/Sidebar';
@@ -13,25 +15,50 @@ import ConstructionDashboard from '../features/construction/ConstructionDashboar
 import SmartYieldPredictor from '../features/financial-reports/SmartYieldPredictor';
 import { useAppT } from '../lib/i18n';
 
+/** How long a signed-in session with no profile keeps the loading state before being denied. */
+const PROFILE_GRACE_MS = 3000;
+
 export default function Dashboard() {
-    const { user, loading } = useAuth();
+    const { user, role, hasProfile, loading, error } = useAuth();
     const { t } = useI18n();
-    const { ta } = useAppT();
     const [auditMode, setAuditMode] = useState(false);
     const [activeTab, setActiveTab] = useState<'overview' | 'watchtower' | 'approvals' | 'construction' | 'legal'>('overview');
+    const { ta } = useAppT();
 
-    if (loading) {
-        return (
-            <div className="min-h-screen bg-slate-900 flex items-center justify-center">
-                <div className="text-center">
-                    <div className="w-12 h-12 bg-gradient-to-br from-primary-bright to-primary-dark rounded-xl flex items-center justify-center text-white font-bold text-xl mx-auto mb-4 animate-pulse">D</div>
-                    <p className="text-slate-400 text-sm">{t('common.loading')}</p>
-                </div>
+    // Sign-up writes users/{uid} a moment after auth resolves. Give a
+    // profile-less session a short grace period (showing the loader) before
+    // the "no profile" screen, so new investors never see a denial flash.
+    const uid = user?.uid ?? null;
+    const awaitingProfile = !!uid && !loading && !error && !hasProfile;
+    const [graceElapsedFor, setGraceElapsedFor] = useState<string | null>(null);
+    useEffect(() => {
+        if (!awaitingProfile || !uid) return;
+        const timer = setTimeout(() => setGraceElapsedFor(uid), PROFILE_GRACE_MS);
+        return () => clearTimeout(timer);
+    }, [awaitingProfile, uid]);
+
+    const loadingScreen = (
+        <div className="min-h-screen bg-slate-900 flex items-center justify-center">
+            <div className="text-center">
+                <div className="w-12 h-12 bg-gradient-to-br from-primary-bright to-primary-dark rounded-xl flex items-center justify-center text-white font-bold text-xl mx-auto mb-4 animate-pulse">D</div>
+                <p className="text-slate-400 text-sm">{t('common.loading')}</p>
             </div>
-        );
-    }
+        </div>
+    );
+
+    if (loading) return loadingScreen;
 
     if (!user) return <LoginPage />;
+
+    // Only investors (funders) and admins may see the dashboard.
+    if (error) return <AccessUnavailable email={user.email} reason="error" />;
+    if (role !== 'funder' && role !== 'admin') {
+        if (!hasProfile) {
+            if (graceElapsedFor !== user.uid) return loadingScreen;
+            return <AccessUnavailable email={user.email} reason="noProfile" />;
+        }
+        return <AccessUnavailable email={user.email} reason="notInvestor" />;
+    }
 
     const userId = user.uid;
 
@@ -99,6 +126,40 @@ export default function Dashboard() {
 }
 
 // Sub-Components
+
+/** Shown to signed-in accounts that may not use the investor dashboard. */
+function AccessUnavailable({ email, reason }: { email: string | null; reason: 'noProfile' | 'notInvestor' | 'error' }) {
+    const { t } = useI18n();
+    const { ta } = useAppT();
+    const message = reason === 'noProfile'
+        ? ta('auth.noProfile')
+        : reason === 'notInvestor'
+            ? ta('auth.notInvestor')
+            : ta('auth.profileError');
+    return (
+        <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+            <div className="w-full max-w-md">
+                <div className="flex justify-end mb-4">
+                    <LocaleToggle />
+                </div>
+                <div className="bg-slate-800 rounded-2xl p-8 border border-slate-700 shadow-xl text-center">
+                    <div className="w-12 h-12 bg-gradient-to-br from-primary-bright to-primary-dark rounded-xl flex items-center justify-center text-white font-bold text-xl mx-auto mb-4">D</div>
+                    <h1 className="text-xl font-bold text-white">{ta('auth.accessTitle')}</h1>
+                    {email && (
+                        <p className="text-sm text-primary-bright font-medium mt-1 break-all">{ta('auth.signedInAs', { email })}</p>
+                    )}
+                    <p className="text-sm text-slate-400 mt-4">{message}</p>
+                    <button
+                        onClick={() => { void signOut(auth); }}
+                        className="w-full mt-6 py-3 bg-primary hover:bg-primary-dark text-white font-bold rounded-lg transition-colors shadow-lg shadow-primary/20"
+                    >
+                        {t('common.signOut')}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
 
 /** FR | EN switch — drives both the shared and app-local catalogs. */
 function LocaleToggle() {

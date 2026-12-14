@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
 
@@ -70,8 +71,8 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
             };
         }
 
-        const amount = Number(reqData.amount) || 0;
-        if (amount <= 0) {
+        const amount = Number(reqData.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
             throw new functions.https.HttpsError("invalid-argument", "Invalid voucher amount.");
         }
 
@@ -84,9 +85,14 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
         }
 
         // Generate a human-readable voucher code (e.g., BON-7F3K9A)
-        const suffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+        const suffix = randomBytes(5).toString("hex").toUpperCase().slice(0, 8);
         const voucherId = `BON-${suffix}`;
         const voucherRef = db.collection("vouchers").doc(voucherId);
+        // Never overwrite a live voucher if the generated code happens to exist.
+        const existingVoucher = await transaction.get(voucherRef);
+        if (existingVoucher.exists) {
+            throw new functions.https.HttpsError("aborted", "Voucher code collision, please retry.");
+        }
         const currency = reqData.currency || (userData.region === "cotonou" ? "XOF" : "CDF");
 
         const voucherPayload = {

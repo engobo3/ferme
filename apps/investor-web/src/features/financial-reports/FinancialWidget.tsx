@@ -21,15 +21,23 @@ function asCurrency(value: unknown): CurrencyCode {
 export default function FinancialWidget({ userId, auditMode, setAuditMode }: FinancialWidgetProps) {
     const { t } = useI18n();
     const { ta } = useAppT();
-    const [stats, setStats] = useState({
+    const [stats, setStats] = useState<{
+        totalInvested: number;
+        balance: number;
+        activeTasks: number;
+        /** null until the first tasks snapshot arrives (neutral loading state). */
+        completionPercent: number | null;
+    }>({
         totalInvested: 0,
         balance: 0,
         activeTasks: 0,
-        completionPercent: 60,
-        roi: 14.2,
+        completionPercent: null,
     });
+    // The investor's own currency, from their users doc (CDF only when nothing is set).
+    const [userCurrency, setUserCurrency] = useState<CurrencyCode>('CDF');
     // Payouts grouped by currency — Kinshasa tasks pay in CDF, Cotonou in XOF.
     const [payoutsByCurrency, setPayoutsByCurrency] = useState<Partial<Record<CurrencyCode, number>>>({});
+    const [loadError, setLoadError] = useState(false);
 
     useEffect(() => {
         const unsubUser = onSnapshot(doc(db, 'users', userId), (userDoc) => {
@@ -40,7 +48,15 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
                     totalInvested: data.totalInvested || 0,
                     balance: data.availableBalance || 0,
                 }));
+                // An explicit currency wins; otherwise derive it from the region.
+                const region = typeof data.region === 'string' ? data.region.toLowerCase() : '';
+                setUserCurrency(
+                    data.currency ? asCurrency(data.currency) : region === 'cotonou' ? 'XOF' : 'CDF',
+                );
             }
+        }, (error) => {
+            console.error('FinancialWidget user listener failed:', error);
+            setLoadError(true);
         });
 
         const q = query(collection(db, 'tasks'));
@@ -54,7 +70,8 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
                 if (data.status === 'pending' || data.status === 'in_review') active++;
                 if (data.status === 'completed') {
                     completed++;
-                    if (data.payoutAmount) {
+                    // Only money that actually left counts as released.
+                    if (data.isPaid === true && data.payoutAmount) {
                         const currency = asCurrency(data.payoutCurrency);
                         payouts[currency] = (payouts[currency] || 0) + data.payoutAmount;
                     }
@@ -63,6 +80,9 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
             const completionPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
             setStats(prev => ({ ...prev, activeTasks: active, completionPercent }));
             setPayoutsByCurrency(payouts);
+        }, (error) => {
+            console.error('FinancialWidget tasks listener failed:', error);
+            setLoadError(true);
         });
         return () => {
             unsubUser();
@@ -77,21 +97,25 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
             {/* Header */}
             <div className="bg-slate-900 px-6 py-4 border-b border-slate-800 flex justify-between items-center">
                 <h2 className="text-white font-bold text-sm uppercase tracking-widest">{ta('fin.portfolioPerformance')}</h2>
-                <div className="flex items-center gap-2">
-                    <span className="text-green-400 font-mono text-xs">▲ {stats.roi}%</span>
-                    <span className="text-slate-500 text-xs">{ta('fin.ytd')}</span>
-                </div>
+                {/* No ROI is computed yet — say so rather than show a made-up figure. */}
+                <span className="text-slate-500 text-xs">{ta('fin.roiUnavailable')}</span>
             </div>
+
+            {loadError && (
+                <div className="px-6 py-2 bg-danger-soft text-danger text-xs font-medium" role="alert">
+                    {ta('fin.loadError')}
+                </div>
+            )}
 
             {/* Main Stats */}
             <div className="p-6 grid grid-cols-2 gap-6">
                 <div>
                     <p className="text-slate-500 text-xs font-bold uppercase mb-1">{t('money.invested')}</p>
-                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.totalInvested, 'CDF')}</p>
+                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.totalInvested, userCurrency)}</p>
                 </div>
                 <div>
                     <p className="text-slate-500 text-xs font-bold uppercase mb-1">{t('money.available')}</p>
-                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.balance, 'CDF')}</p>
+                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.balance, userCurrency)}</p>
                 </div>
             </div>
 
@@ -99,7 +123,7 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
             <div className="px-6 pb-4">
                 <p className="text-slate-500 text-xs font-bold uppercase mb-1">{ta('fin.payoutsReleased')}</p>
                 {payoutEntries.length === 0 ? (
-                    <p className="text-sm font-bold text-slate-700">{formatMoneyCompact(0, 'CDF')}</p>
+                    <p className="text-sm font-bold text-slate-700">{formatMoneyCompact(0, userCurrency)}</p>
                 ) : (
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
                         {payoutEntries.map(([currency, amount]) => (
@@ -117,13 +141,20 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
                     <span className="text-slate-500 font-bold">{ta('fin.activeDeployments')}</span>
                     <span className="bg-info-soft text-info px-2 py-0.5 rounded-full font-bold">{ta('fin.teams', { count: stats.activeTasks })}</span>
                 </div>
-                <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                {stats.completionPercent === null ? (
                     <div
-                        className="bg-info h-full transition-all"
-                        style={{ width: `${stats.completionPercent}%` }}
-                        title={ta('fin.deployed', { percent: stats.completionPercent })}
+                        className={`w-full bg-slate-200 h-2 rounded-full ${loadError ? '' : 'animate-pulse'}`}
+                        title={loadError ? ta('fin.loadError') : t('common.loading')}
                     />
-                </div>
+                ) : (
+                    <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                        <div
+                            className="bg-info h-full transition-all"
+                            style={{ width: `${stats.completionPercent}%` }}
+                            title={ta('fin.deployed', { percent: stats.completionPercent })}
+                        />
+                    </div>
+                )}
             </div>
 
             {/* Actions */}
