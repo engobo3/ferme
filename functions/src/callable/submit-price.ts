@@ -16,7 +16,7 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
         throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
     }
 
-    const { entries } = data;
+    const { entries, region: submittedRegion, currency: submittedCurrency } = data;
     if (!entries || !Array.isArray(entries) || entries.length === 0) {
         throw new functions.https.HttpsError("invalid-argument", "entries array is required");
     }
@@ -41,47 +41,68 @@ export const submitSupplierPrice = functions.https.onCall(async (data, context) 
         );
     }
 
-    const region = supplier.businessLocation?.address || 'unknown';
+    const region: string =
+        (typeof submittedRegion === 'string' && submittedRegion.trim()) ||
+        supplier.region ||
+        supplier.businessLocation?.address ||
+        'kinshasa';
+    const currency: string =
+        (typeof submittedCurrency === 'string' && submittedCurrency.trim()) ||
+        (region === 'cotonou' ? 'XOF' : 'CDF');
+
     const results: { name: string; status: string; variancePercent?: number; strikesRemaining?: number }[] = [];
     let newStrikes = 0;
 
     for (const entry of entries) {
         const { category, name, unitPrice, unit } = entry;
 
-        // Look up regional benchmark
-        const benchmarkSnap = await db.collection("price_benchmarks")
+        // Look up regional benchmark matching category, region, and currency
+        let benchmarkSnap = await db.collection("price_benchmarks")
             .where("materialCategory", "==", category)
             .where("region", "==", region)
+            .where("currency", "==", currency)
             .limit(1)
             .get();
+
+        // Fallback if legacy benchmark has no currency filter
+        if (benchmarkSnap.empty) {
+            benchmarkSnap = await db.collection("price_benchmarks")
+                .where("materialCategory", "==", category)
+                .where("region", "==", region)
+                .limit(1)
+                .get();
+        }
 
         let variancePercent: number | undefined;
         let status = 'recorded';
 
         if (!benchmarkSnap.empty) {
             const benchmark = benchmarkSnap.docs[0].data();
-            variancePercent = ((unitPrice - benchmark.avgPrice) / benchmark.avgPrice) * 100;
+            if (!benchmark.currency || benchmark.currency === currency) {
+                variancePercent = ((unitPrice - benchmark.avgPrice) / benchmark.avgPrice) * 100;
 
-            if (variancePercent > 30) {
-                status = 'flagged';
-                newStrikes++;
-            } else if (variancePercent < -20) {
-                status = 'flagged_low'; // suspiciously low — possible counterfeit
+                if (variancePercent > 30) {
+                    status = 'flagged';
+                    newStrikes++;
+                } else if (variancePercent < -20) {
+                    status = 'flagged_low'; // suspiciously low — possible counterfeit
+                }
             }
         }
 
         // Store the price submission
         await db.collection("supplier_prices").add({
             supplierId,
-            supplierName: supplier.businessName || supplier.displayName,
+            supplierName: supplier.businessName || supplier.displayName || 'Fournisseur',
             category,
             name,
-            unitPrice,
+            unitPrice: Number(unitPrice),
             unit,
             region,
-            variancePercent,
+            currency,
+            variancePercent: variancePercent !== undefined ? Math.round(variancePercent * 10) / 10 : null,
             status,
-            submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+            submittedAt: Date.now(),
         });
 
         const currentStrikes = (supplier.gougingStrikes || 0) + newStrikes;

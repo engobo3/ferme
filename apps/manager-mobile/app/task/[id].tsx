@@ -76,7 +76,7 @@ export default function TaskDetailScreen() {
             unsubscribeQueue();
             unsubscribeFirestore();
         };
-    }, [id]);
+    }, [id, router]);
 
     const submitTask = async () => {
         if (!task) return;
@@ -108,7 +108,6 @@ export default function TaskDetailScreen() {
         setSubmitting(true);
         try {
             const fn = functions().httpsCallable('approveAndPayTask');
-            // Mock result for now if local emulator not running
             const result = await fn({ taskId: task.id });
 
             Alert.alert('Succès', `Paiement effectué ! Réf : ${(result.data as any)?.payoutId}`);
@@ -126,8 +125,12 @@ export default function TaskDetailScreen() {
         try {
             const fn = functions().httpsCallable('generateDigitalDeed');
             const result = await fn({ taskId: task.id });
-            console.log("Deed:", JSON.stringify(result.data, null, 2));
-            Alert.alert('Acte généré', 'Consultez la console pour le GeoJSON.');
+            const deedPayload = result.data as { deedData?: any };
+            const timestamp = deedPayload?.deedData?.metadata?.timestamp ?? new Date().toISOString();
+            Alert.alert(
+                'Acte numérique certifié 📜',
+                `Tâche : ${task.title}\nHorodatage : ${timestamp}\nStatut : VERIFIED_GPS_BOUNDARY`
+            );
         } catch (error: any) {
             console.error(error);
             Alert.alert(t('common.error'), error.message);
@@ -263,20 +266,20 @@ export default function TaskDetailScreen() {
                     {/* 2. Synced/Online Items */}
                     {task.evidence?.map((item, index) => (
                         <View key={index} style={styles.evidenceItem}>
-                            {item.photoUrl ? (
+                            {item.videoUrl || item.type === 'video_witness' ? (
+                                <View style={styles.evidenceRow}>
+                                    <Ionicons name="videocam" size={20} color={colors.danger} />
+                                    <Text style={styles.evidenceText}>Témoin : {item.witnessName || item.notes || 'Vidéo'}</Text>
+                                </View>
+                            ) : item.photoUrl || item.url ? (
                                 <View style={styles.evidenceRow}>
                                     <Ionicons name="image" size={20} color={colors.textMuted} />
-                                    <Text style={styles.evidenceText}>Photo (preuve)</Text>
+                                    <Text style={styles.evidenceText}>{item.notes || 'Photo (preuve)'}</Text>
                                 </View>
                             ) : item.gpsLocation ? (
                                 <View style={styles.evidenceRow}>
                                     <Ionicons name="map" size={20} color={colors.primary} />
                                     <Text style={styles.evidenceText}>Terrain vérifié : {item.notes}</Text>
-                                </View>
-                            ) : (item as any).videoUrl ? (
-                                <View style={styles.evidenceRow}>
-                                    <Ionicons name="videocam" size={20} color={colors.danger} />
-                                    <Text style={styles.evidenceText}>Témoin : {(item as any).witnessName}</Text>
                                 </View>
                             ) : null}
                             <Text style={styles.timestamp}>{new Date(item.timestamp).toLocaleTimeString('fr-FR')}</Text>

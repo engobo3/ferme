@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, SafeAreaView, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, Alert } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import firestore from '@react-native-firebase/firestore';
-// Lazy-loaded: requires native rebuild after install
-const getImagePicker = () => require('expo-image-picker') as typeof import('expo-image-picker');
 import type { Material } from '@diaspora-trust/core-logic';
 import { validateMaterialChainOfCustody } from '@diaspora-trust/core-logic';
 import { colors, palette, spacing, radius, typeScale, t } from '@diaspora-trust/shared-ui';
 import { MaterialEventLogger } from '../../features/construction/components/MaterialEventLogger';
 import { useMaterialTracking } from '../../features/construction/hooks/useMaterialTracking';
+
+// Lazy-loaded: requires native rebuild after install
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const getImagePicker = () => require('expo-image-picker') as typeof import('expo-image-picker');
 
 /** French labels for chain-of-custody steps coming from core-logic. */
 function custodyStepLabel(step: string): string {
@@ -60,7 +63,7 @@ export default function MaterialDetailScreen() {
         if (error) {
             Alert.alert('Erreur', error);
         }
-    }, [success, error]);
+    }, [success, error, router]);
 
     const handleTakePhoto = async () => {
         try {

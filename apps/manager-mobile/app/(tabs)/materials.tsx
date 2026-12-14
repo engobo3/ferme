@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, Text, ActivityIndicator, SafeAreaView, Platform, StatusBar } from 'react-native';
+import { StyleSheet, View, Text, ActivityIndicator, Platform, StatusBar } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import firestore from '@react-native-firebase/firestore';
 import type { Material } from '@diaspora-trust/core-logic';
@@ -14,7 +15,6 @@ export default function MaterialsScreen() {
     useEffect(() => {
         const unsubscribe = firestore()
             .collection('materials')
-            .orderBy('updatedAt', 'desc')
             .onSnapshot(
                 (snapshot) => {
                     if (snapshot) {

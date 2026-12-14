@@ -31,6 +31,9 @@ const fr = {
     'common.signIn': 'Se connecter',
     'common.signOut': 'Se déconnecter',
     'common.signUp': 'Créer un compte',
+    'common.delete': 'Supprimer',
+    'common.send': 'Envoyer',
+    'chat.placeholder': 'Message…',
 
     // Navigation
     'nav.home': 'Accueil',
@@ -151,6 +154,9 @@ const en: Record<StringKey, string> = {
     'common.signIn': 'Sign in',
     'common.signOut': 'Sign out',
     'common.signUp': 'Create account',
+    'common.delete': 'Delete',
+    'common.send': 'Send',
+    'chat.placeholder': 'Message…',
 
     'nav.home': 'Home',
     'nav.site': 'Site',

@@ -26,8 +26,8 @@ export function validateVoucherRedemption(
         return { valid: false, reason: 'Voucher has expired' };
     }
 
-    if (voucher.restrictedTo.length > 0 && supplier.supplierCategory) {
-        if (!voucher.restrictedTo.includes(supplier.supplierCategory)) {
+    if (voucher.restrictedTo.length > 0) {
+        if (!supplier.supplierCategory || !voucher.restrictedTo.includes(supplier.supplierCategory)) {
             return {
                 valid: false,
                 reason: `This voucher can only be redeemed at ${voucher.restrictedTo.join(', ')} suppliers`,

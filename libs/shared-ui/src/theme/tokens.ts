@@ -52,6 +52,7 @@ export const colors = {
     // Brand & verticals
     primary: palette.green700,
     primaryPressed: palette.green900,
+    primarySoft: palette.green100,
     onPrimary: palette.white,
     farm: palette.green700,
     farmSoft: palette.green100,
@@ -63,6 +64,7 @@ export const colors = {
     surface: palette.white,
     surfaceMuted: palette.slate100,
     border: palette.slate200,
+    borderStrong: palette.slate400,
 
     // Text (AA on background/surface at body sizes)
     text: palette.slate900,

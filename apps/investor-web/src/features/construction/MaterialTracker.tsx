@@ -1,13 +1,16 @@
 "use client";
-import React, { useState } from 'react';
-import type { Material } from '@diaspora-trust/core-logic';
-import { validateMaterialChainOfCustody } from '@diaspora-trust/core-logic';
+import React, { useState, useEffect } from 'react';
+import { collection, onSnapshot, addDoc } from 'firebase/firestore';
+import type { Material, MaterialCategory } from '@diaspora-trust/core-logic';
+import { validateMaterialChainOfCustody, formatMoney } from '@diaspora-trust/core-logic';
+import { useI18n } from '@diaspora-trust/shared-ui';
+import { db } from '../../lib/firebase';
+import { useAppT } from '../../lib/i18n';
 
-// Mock materials - replace with Firestore
-const MOCK_MATERIALS: Material[] = [
+export const DEFAULT_MATERIALS: Material[] = [
     {
-        id: 'm1', projectId: 'proj1', name: 'Ciment CimGabon 50kg', category: 'cement',
-        quantity: 100, unit: 'sacs', unitPriceSubmitted: 6500,
+        id: 'm1', projectId: 'ferme-kikwit', name: 'Ciment CimGabon 50kg', category: 'cement',
+        quantity: 100, unit: 'sacs', unitPriceSubmitted: 6500, unitPriceBenchmark: 5500,
         status: 'delivered', trackingEvents: [
             { date: Date.now() - 5 * 86400000, event: 'purchased', verifiedBy: 'Fournisseur Central', photoUrl: undefined, gpsLocation: { latitude: -4.325, longitude: 15.322 } },
             { date: Date.now() - 3 * 86400000, event: 'in-transit', verifiedBy: 'Chauffeur Mbuyi', gpsLocation: { latitude: -4.330, longitude: 15.340 } },
@@ -15,24 +18,24 @@ const MOCK_MATERIALS: Material[] = [
         ],
     },
     {
-        id: 'm2', projectId: 'proj1', name: 'Parpaings 15x20x40', category: 'blocks',
-        quantity: 2000, unit: 'pieces', unitPriceSubmitted: 350,
+        id: 'm2', projectId: 'ferme-kikwit', name: 'Parpaings 15x20x40', category: 'blocks',
+        quantity: 2000, unit: 'pièces', unitPriceSubmitted: 350, unitPriceBenchmark: 300,
         status: 'installed', trackingEvents: [
             { date: Date.now() - 10 * 86400000, event: 'purchased', verifiedBy: 'Briqueterie Nsele' },
             { date: Date.now() - 8 * 86400000, event: 'in-transit', verifiedBy: 'Chauffeur Kabongo' },
             { date: Date.now() - 7 * 86400000, event: 'delivered-site', verifiedBy: 'Michel (opérateur)' },
-            { date: Date.now() - 2 * 86400000, event: 'installed', verifiedBy: 'Michel (opérateur)', photoUrl: 'https://example.com/photo.jpg' },
+            { date: Date.now() - 2 * 86400000, event: 'installed', verifiedBy: 'Michel (opérateur)' },
         ],
     },
     {
-        id: 'm3', projectId: 'proj1', name: 'Fer à béton 12 mm', category: 'rebar',
-        quantity: 50, unit: 'barres', unitPriceSubmitted: 8500,
+        id: 'm3', projectId: 'ferme-kikwit', name: 'Fer à béton 12 mm', category: 'rebar',
+        quantity: 50, unit: 'barres', unitPriceSubmitted: 8500, unitPriceBenchmark: 7000,
         status: 'purchased', trackingEvents: [
             { date: Date.now() - 1 * 86400000, event: 'purchased', verifiedBy: 'Quincaillerie Maputo' },
         ],
     },
     {
-        id: 'm4', projectId: 'proj1', name: 'Tôle bac alu 3 m', category: 'roofing',
+        id: 'm4', projectId: 'ferme-kikwit', name: 'Tôle bac alu 3 m', category: 'roofing',
         quantity: 40, unit: 'feuilles', unitPriceSubmitted: 12000,
         status: 'quoted', trackingEvents: [],
     },
@@ -44,6 +47,9 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
     'purchased': { label: 'Acheté', color: 'bg-construction-soft text-construction' },
     'delivered': { label: 'Livré', color: 'bg-purple-100 text-purple-700' },
     'installed': { label: 'Installé', color: 'bg-primary-soft text-primary' },
+    'damaged': { label: 'Endommagé', color: 'bg-red-100 text-red-700' },
+    'missing': { label: 'Manquant', color: 'bg-red-100 text-red-700' },
+    'theft_risk': { label: 'Risque de vol', color: 'bg-red-200 text-red-800' },
 };
 
 const EVENT_LABELS: Record<string, string> = {
@@ -56,21 +62,171 @@ const EVENT_LABELS: Record<string, string> = {
 };
 
 export function MaterialTracker() {
+    const { t, locale } = useI18n();
+    const { ta } = useAppT();
+    const [materials, setMaterials] = useState<Material[]>(DEFAULT_MATERIALS);
     const [expandedId, setExpandedId] = useState<string | null>(null);
+    const [showAddForm, setShowAddForm] = useState(false);
+    const [name, setName] = useState('');
+    const [category, setCategory] = useState<MaterialCategory>('cement');
+    const [quantity, setQuantity] = useState('');
+    const [unit, setUnit] = useState('sacs');
+    const [unitPrice, setUnitPrice] = useState('');
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        const unsub = onSnapshot(
+            collection(db, 'materials'),
+            (snap) => {
+                if (!snap.empty) {
+                    const list: Material[] = snap.docs.map(d => {
+                        const data = d.data();
+                        return {
+                            id: d.id,
+                            projectId: data.projectId || 'ferme-kikwit',
+                            name: data.name || 'Matériau',
+                            category: (data.category || 'cement') as MaterialCategory,
+                            quantity: Number(data.quantity || 0),
+                            unit: data.unit || 'unités',
+                            unitPriceSubmitted: Number(data.unitPriceSubmitted || 0),
+                            unitPriceBenchmark: data.unitPriceBenchmark ? Number(data.unitPriceBenchmark) : undefined,
+                            currency: data.currency || 'CDF',
+                            status: data.status || 'quoted',
+                            trackingEvents: Array.isArray(data.trackingEvents) ? data.trackingEvents : [],
+                        };
+                    });
+                    setMaterials(list);
+                }
+            },
+            () => {}
+        );
+        return () => unsub();
+    }, []);
+
+    const handleAddMaterial = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!name.trim() || !quantity || !unitPrice) return;
+        setSaving(true);
+        try {
+            await addDoc(collection(db, 'materials'), {
+                projectId: 'ferme-kikwit',
+                name: name.trim(),
+                category,
+                quantity: Number(quantity),
+                unit: unit.trim() || 'sacs',
+                unitPriceSubmitted: Number(unitPrice),
+                currency: 'CDF',
+                status: 'quoted',
+                trackingEvents: [],
+                createdAt: Date.now(),
+            });
+            setName('');
+            setQuantity('');
+            setUnitPrice('');
+            setShowAddForm(false);
+        } catch (err) {
+            console.error('Failed to add material:', err);
+        } finally {
+            setSaving(false);
+        }
+    };
 
     return (
         <div className="space-y-4">
-            {/* Legend */}
-            <div className="flex gap-3 flex-wrap">
-                {Object.entries(STATUS_LABELS).map(([key, val]) => (
-                    <span key={key} className={`px-2.5 py-1 rounded-full text-xs font-medium ${val.color}`}>
-                        {val.label}
-                    </span>
-                ))}
+            {/* Top Bar: Legend + Add Button */}
+            <div className="flex justify-between items-center flex-wrap gap-3">
+                <div className="flex gap-2 flex-wrap">
+                    {Object.entries(STATUS_LABELS).map(([key, val]) => (
+                        <span key={key} className={`px-2.5 py-1 rounded-full text-xs font-medium ${val.color}`}>
+                            {val.label}
+                        </span>
+                    ))}
+                </div>
+                <button
+                    onClick={() => setShowAddForm(!showAddForm)}
+                    className="px-4 py-2 rounded-lg text-sm font-semibold bg-construction text-white hover:bg-construction-strong transition-colors"
+                >
+                    {showAddForm ? t('common.cancel') : ta('const.addMaterialBtn')}
+                </button>
             </div>
 
+            {/* Add Material Form */}
+            {showAddForm && (
+                <form onSubmit={handleAddMaterial} className="bg-white rounded-xl p-4 border border-construction-soft shadow-sm grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                    <div className="md:col-span-2">
+                        <label className="block text-xs font-medium text-gray-600 mb-1">{ta('const.materialNameLabel')}</label>
+                        <input
+                            type="text"
+                            value={name}
+                            onChange={e => setName(e.target.value)}
+                            required
+                            placeholder="ex: Ciment Dangote 50kg"
+                            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">{ta('appr.voucherCategory')}</label>
+                        <select
+                            value={category}
+                            onChange={e => setCategory(e.target.value as MaterialCategory)}
+                            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                        >
+                            <option value="cement">Ciment</option>
+                            <option value="blocks">Parpaings</option>
+                            <option value="rebar">Fer à béton</option>
+                            <option value="roofing">Toiture</option>
+                            <option value="sand">Sable</option>
+                            <option value="gravel">Gravier</option>
+                            <option value="timber">Bois</option>
+                        </select>
+                    </div>
+                    <div className="flex gap-2">
+                        <div className="flex-1">
+                            <label className="block text-xs font-medium text-gray-600 mb-1">{ta('const.quantityLabel')}</label>
+                            <input
+                                type="number"
+                                min="1"
+                                value={quantity}
+                                onChange={e => setQuantity(e.target.value)}
+                                required
+                                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                            />
+                        </div>
+                        <div className="w-24">
+                            <label className="block text-xs font-medium text-gray-600 mb-1">{ta('const.unitLabel')}</label>
+                            <input
+                                type="text"
+                                value={unit}
+                                onChange={e => setUnit(e.target.value)}
+                                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                            />
+                        </div>
+                    </div>
+                    <div className="flex gap-2 items-end">
+                        <div className="flex-1">
+                            <label className="block text-xs font-medium text-gray-600 mb-1">{ta('const.unitPriceLabel')}</label>
+                            <input
+                                type="number"
+                                min="1"
+                                value={unitPrice}
+                                onChange={e => setUnitPrice(e.target.value)}
+                                required
+                                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                            />
+                        </div>
+                        <button
+                            type="submit"
+                            disabled={saving}
+                            className="px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary-dark disabled:opacity-50"
+                        >
+                            {ta('const.saveMaterialBtn')}
+                        </button>
+                    </div>
+                </form>
+            )}
+
             {/* Material Cards */}
-            {MOCK_MATERIALS.map(material => {
+            {materials.map(material => {
                 const custody = validateMaterialChainOfCustody(material);
                 const statusStyle = STATUS_LABELS[material.status] || STATUS_LABELS['quoted'];
                 const isExpanded = expandedId === material.id;
@@ -84,20 +240,22 @@ export function MaterialTracker() {
                         >
                             <div className="text-left">
                                 <h4 className="font-semibold text-gray-900">{material.name}</h4>
-                                <p className="text-sm text-gray-500">{material.quantity} {material.unit}</p>
+                                <p className="text-sm text-gray-500">
+                                    {material.quantity} {material.unit} • {formatMoney(material.unitPriceSubmitted, material.currency || 'CDF')}/{material.unit}
+                                </p>
                             </div>
                             <div className="flex items-center gap-3">
                                 {!custody.complete && custody.missingSteps.length > 0 && (
                                     <span className="text-xs bg-red-100 text-red-700 px-2 py-1 rounded-full font-medium">
                                         {custody.missingSteps.filter(s => s.startsWith('ALERT')).length > 0
                                             ? 'ALERTE'
-                                            : `${custody.missingSteps.length} étape(s) manquante(s)`
+                                            : ta('const.missingStepsCount', { count: custody.missingSteps.length })
                                         }
                                     </span>
                                 )}
                                 {custody.complete && (
                                     <span className="text-xs bg-primary-soft text-primary px-2 py-1 rounded-full font-medium">
-                                        Chaîne complète
+                                        {ta('const.completeChain')}
                                     </span>
                                 )}
                                 <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${statusStyle.color}`}>
@@ -116,7 +274,7 @@ export function MaterialTracker() {
                         {isExpanded && (
                             <div className="px-4 pb-4 border-t border-gray-100 pt-3">
                                 {material.trackingEvents.length === 0 ? (
-                                    <p className="text-sm text-gray-400 italic">Aucun événement de suivi</p>
+                                    <p className="text-sm text-gray-400 italic">{ta('const.noEvents')}</p>
                                 ) : (
                                     <div className="relative pl-6">
                                         {/* Vertical line */}
@@ -139,10 +297,10 @@ export function MaterialTracker() {
                                                                 {EVENT_LABELS[event.event] || event.event}
                                                             </p>
                                                             <p className="text-xs text-gray-400">
-                                                                {new Date(event.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}
+                                                                {new Date(event.date).toLocaleDateString(locale === 'fr' ? 'fr-FR' : 'en-US', { day: 'numeric', month: 'short' })}
                                                             </p>
                                                         </div>
-                                                        <p className="text-xs text-gray-500">Par : {event.verifiedBy}</p>
+                                                        <p className="text-xs text-gray-500">{ta('const.verifiedBy', { name: event.verifiedBy })}</p>
                                                         {event.gpsLocation && (
                                                             <p className="text-xs text-gray-400">
                                                                 GPS: {event.gpsLocation.latitude.toFixed(3)}, {event.gpsLocation.longitude.toFixed(3)}
@@ -161,7 +319,7 @@ export function MaterialTracker() {
                                 {/* Missing steps warning */}
                                 {custody.missingSteps.length > 0 && (
                                     <div className="mt-3 bg-red-50 rounded-lg p-3 border border-red-100">
-                                        <p className="text-xs font-semibold text-red-700 mb-1">Étapes manquantes :</p>
+                                        <p className="text-xs font-semibold text-red-700 mb-1">{ta('const.missingStepsTitle')}</p>
                                         {custody.missingSteps.map((step, i) => (
                                             <p key={i} className="text-xs text-red-600">- {EVENT_LABELS[step] || step}</p>
                                         ))}
@@ -175,3 +333,4 @@ export function MaterialTracker() {
         </div>
     );
 }
+

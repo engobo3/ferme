@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, Text, Alert, ActivityIndicator, SafeAreaView } from 'react-native';
+import { StyleSheet, View, Text, Alert, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import firestore from '@react-native-firebase/firestore';
 import auth from '@react-native-firebase/auth';
@@ -15,7 +16,7 @@ export default function RequestFundsScreen() {
   const currentUser = auth().currentUser;
   const operatorId = currentUser?.uid ?? '';
 
-  const [farmId, setFarmId] = useState<string>('');
+  const [farmId, setFarmId] = useState<string>('ferme-kikwit');
   const [region, setRegion] = useState<RegionId>(DEFAULT_REGION_ID);
   const [profileLoading, setProfileLoading] = useState(true);
 
@@ -53,7 +54,7 @@ export default function RequestFundsScreen() {
     if (error) {
       Alert.alert(t('common.error'), error);
     }
-  }, [success, error]);
+  }, [success, error, router]);
 
   if (profileLoading) {
     return (

@@ -86,10 +86,11 @@ export default function SurveyImporter({ userId }: { userId: string }) {
             await addDoc(collection(db, 'tasks'), {
                 title: `Levé importé (${previewData.areaHa} ha)`,
                 description: `Importé depuis un fichier de levé professionnel. Superficie : ${previewData.areaHa} hectares.`,
-                farmId: '', // TODO: Associate with actual farm ID when available
+                farmId: 'ferme-kikwit',
                 assignedTo: userId,
                 status: 'pending',
                 payoutAmount: 0,
+                payoutCurrency: 'CDF',
                 isPaid: false,
                 dueDate: Date.now() + 30 * 24 * 60 * 60 * 1000, // 30 days default
                 // Government-Ready "Ghost Polygon"

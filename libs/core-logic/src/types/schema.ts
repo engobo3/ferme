@@ -21,16 +21,23 @@ export interface User {
     approvedByAdmin?: boolean;
     businessName?: string;
     businessLocation?: { latitude: number; longitude: number; address?: string };
+    gougingStrikes?: number;
+    accountStatus?: 'active' | 'suspended';
 }
 
 export interface Farm {
     id: string;
+    projectId?: string;
     name: string;
     location: {
         latitude: number;
         longitude: number;
         address?: string;
     };
+    boundary?: {
+        latitude: number;
+        longitude: number;
+    }[];
     /** Market the site operates in (Kinshasa or Cotonou). */
     region?: import('../region').RegionId;
     sizeHectares: number;
@@ -43,6 +50,24 @@ export interface Farm {
 
 export type TaskStatus = 'pending' | 'in_review' | 'completed' | 'rejected';
 
+export interface TaskEvidence {
+    photoUrl?: string;
+    videoUrl?: string;
+    url?: string;
+    type?: string;
+    witnessName?: string;
+    aiVerified?: boolean;
+    confidence?: number;
+    detectedLabel?: string;
+    gpsLocation?: {
+        latitude: number;
+        longitude: number;
+    };
+    timestamp: number;
+    notes?: string;
+    networkType?: string;
+}
+
 export interface Task {
     id: string;
     farmId: string;
@@ -51,15 +76,7 @@ export interface Task {
     description: string;
     dueDate: number;
     status: TaskStatus;
-    evidence?: {
-        photoUrl: string;
-        gpsLocation?: {
-            latitude: number;
-            longitude: number;
-        };
-        timestamp: number;
-        notes?: string;
-    }[];
+    evidence?: TaskEvidence[];
     payoutAmount: number;
     payoutCurrency?: string;
     isPaid: boolean;
@@ -67,6 +84,11 @@ export interface Task {
         latitude: number;
         longitude: number;
     }[];
+    realityBoundary?: {
+        latitude: number;
+        longitude: number;
+    }[];
+    geojson?: GeoJSONFeature;
     createdAt: number;
     updatedAt: number;
 }

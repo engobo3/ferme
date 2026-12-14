@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { colors, spacing, radius, typeScale } from '../theme/tokens';
+import { useI18n } from '../i18n/I18nProvider';
 
 export interface ChatMessage {
     id: string;
@@ -16,7 +18,14 @@ interface TaskChatProps {
 }
 
 export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
+    const { t } = useI18n();
     const [input, setInput] = useState('');
+
+    // Top-to-bottom list: sort oldest-first regardless of caller ordering
+    const sortedMessages = useMemo(
+        () => [...messages].sort((a, b) => a.timestamp - b.timestamp),
+        [messages]
+    );
 
     const handleSend = () => {
         const trimmed = input.trim();
@@ -34,8 +43,8 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <div style={{ flex: 1, overflowY: 'auto', padding: '12px' }}>
-                {messages.map(msg => {
+            <div style={{ flex: 1, overflowY: 'auto', padding: `${spacing.md}px` }}>
+                {sortedMessages.map(msg => {
                     const isMe = msg.senderId === currentUserId;
                     return (
                         <div
@@ -43,25 +52,25 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
                             style={{
                                 display: 'flex',
                                 justifyContent: isMe ? 'flex-end' : 'flex-start',
-                                marginBottom: '8px',
+                                marginBottom: `${spacing.sm}px`,
                             }}
                         >
                             <div
                                 style={{
                                     maxWidth: '70%',
                                     padding: '10px 14px',
-                                    borderRadius: '12px',
-                                    backgroundColor: isMe ? '#2563EB' : '#F3F4F6',
-                                    color: isMe ? '#FFFFFF' : '#1F2937',
+                                    borderRadius: `${radius.md}px`,
+                                    backgroundColor: isMe ? colors.primary : colors.surfaceMuted,
+                                    color: isMe ? colors.onPrimary : colors.text,
                                 }}
                             >
                                 {!isMe && (
-                                    <div style={{ fontSize: '11px', color: '#6B7280', fontWeight: 600, marginBottom: '2px' }}>
+                                    <div style={{ fontSize: '11px', color: colors.textMuted, fontWeight: 600, marginBottom: '2px' }}>
                                         {msg.senderName}
                                     </div>
                                 )}
-                                <div style={{ fontSize: '14px' }}>{msg.text}</div>
-                                <div style={{ fontSize: '10px', color: isMe ? '#BFDBFE' : '#9CA3AF', marginTop: '4px', textAlign: 'right' }}>
+                                <div style={{ fontSize: `${typeScale.label}px` }}>{msg.text}</div>
+                                <div style={{ fontSize: '10px', color: isMe ? colors.primarySoft : colors.textFaint, marginTop: '4px', textAlign: 'right' }}>
                                     {new Date(msg.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
                                 </div>
                             </div>
@@ -69,26 +78,26 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
                     );
                 })}
             </div>
-            <div style={{ display: 'flex', padding: '8px', borderTop: '1px solid #E5E7EB', gap: '8px' }}>
+            <div style={{ display: 'flex', padding: `${spacing.sm}px`, borderTop: `1px solid ${colors.border}`, gap: `${spacing.sm}px` }}>
                 <input
                     value={input}
                     onChange={e => setInput(e.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder="Message..."
+                    placeholder={t('chat.placeholder')}
                     style={{
-                        flex: 1, border: '1px solid #D1D5DB', borderRadius: '20px',
-                        padding: '8px 16px', fontSize: '14px', outline: 'none',
+                        flex: 1, border: `1px solid ${colors.borderStrong}`, borderRadius: `${radius.full}px`,
+                        padding: '8px 16px', fontSize: `${typeScale.label}px`, outline: 'none', color: colors.text,
                     }}
                 />
                 <button
                     onClick={handleSend}
                     style={{
-                        backgroundColor: '#2563EB', color: '#FFFFFF', border: 'none',
-                        borderRadius: '20px', padding: '8px 16px', fontWeight: 600,
-                        fontSize: '14px', cursor: 'pointer',
+                        backgroundColor: colors.primary, color: colors.onPrimary, border: 'none',
+                        borderRadius: `${radius.full}px`, padding: '8px 16px', fontWeight: 600,
+                        fontSize: `${typeScale.label}px`, cursor: 'pointer',
                     }}
                 >
-                    Envoyer
+                    {t('common.send')}
                 </button>
             </div>
         </div>

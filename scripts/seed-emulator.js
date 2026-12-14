@@ -2,11 +2,12 @@
  * Seed the local Firebase emulator suite with demo accounts and data
  * for testing the three apps together. Idempotent — safe to re-run.
  *
- * Usage: node scripts/seed-emulator.js   (emulators must be running)
+ * Usage: npm run seed:emulator   (emulators must be running)
  *
- * Accounts created (password for both: demo-ferme-2026):
+ * Accounts created (password for all: demo-ferme-2026):
  *   operateur@ferme.local     — operator "Michel Opérateur" (mobile app)
  *   investisseur@ferme.local  — funder "Aline Diaspora" (investor web)
+ *   fournisseur@ferme.local   — supplier "Quincaillerie Kin-Matériaux" (supplier web)
  */
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || 'localhost:8080';
 process.env.FIREBASE_AUTH_EMULATOR_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST || 'localhost:9099';
@@ -21,6 +22,7 @@ const PROJECT_ID = 'chantier-kikwit';
 // Kikwit, RD Congo
 const FARM_LOCATION = { latitude: -5.0386, longitude: 18.8166 };
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
 
 async function ensureUser(email, displayName) {
     const auth = admin.auth();
@@ -38,6 +40,7 @@ async function seed() {
     // --- Accounts ---
     const operator = await ensureUser('operateur@ferme.local', 'Michel Opérateur');
     const funder = await ensureUser('investisseur@ferme.local', 'Aline Diaspora');
+    const supplier = await ensureUser('fournisseur@ferme.local', 'Quincaillerie Kin-Matériaux');
 
     await db.collection('users').doc(operator.uid).set({
         uid: operator.uid,
@@ -59,6 +62,19 @@ async function seed() {
         region: 'kinshasa',
         totalInvested: 12_000_000,
         availableBalance: 5_000_000,
+        createdAt: now,
+        updatedAt: now,
+    }, { merge: true });
+
+    await db.collection('users').doc(supplier.uid).set({
+        uid: supplier.uid,
+        email: 'fournisseur@ferme.local',
+        displayName: 'Quincaillerie Kin-Matériaux',
+        role: 'supplier',
+        region: 'kinshasa',
+        supplierCategory: 'construction',
+        approvedByAdmin: true,
+        phoneNumber: '+243820000002',
         createdAt: now,
         updatedAt: now,
     }, { merge: true });
@@ -115,7 +131,7 @@ async function seed() {
             dueDate: now - 1 * DAY,
             payoutAmount: 150_000,
             evidence: [{
-                photoUrl: 'https://example.com/preuves/vaccination-lot-a.jpg',
+                photoUrl: 'https://images.unsplash.com/photo-1548550023-2bdb3c5beed7?w=600&auto=format&fit=crop&q=80',
                 gpsLocation: FARM_LOCATION,
                 timestamp: now - 1 * DAY,
                 notes: 'Vaccination terminée, 480 poussins traités',
@@ -130,7 +146,7 @@ async function seed() {
             payoutAmount: 60_000,
             isPaid: true,
             evidence: [{
-                photoUrl: 'https://example.com/preuves/nettoyage.jpg',
+                photoUrl: 'https://images.unsplash.com/photo-1516467508483-a7212febe31a?w=600&auto=format&fit=crop&q=80',
                 gpsLocation: FARM_LOCATION,
                 timestamp: now - 9 * DAY,
             }],
@@ -174,6 +190,7 @@ async function seed() {
             quantity: 60,
             unit: 'barres',
             unitPriceSubmitted: 22_000,
+            unitPriceBenchmark: 21_500,
             status: 'purchased',
             trackingEvents: [
                 { date: now - 1 * DAY, event: 'purchased', verifiedBy: 'Michel Opérateur' },
@@ -207,10 +224,210 @@ async function seed() {
         }, { merge: true });
     }
 
-    console.log('--- Émulateur alimenté ---');
-    console.log(`Opérateur  : operateur@ferme.local / ${PASSWORD} (uid ${operator.uid})`);
+    // --- Price Benchmarks (Kinshasa CDF & Cotonou XOF) ---
+    const benchmarks = [
+        {
+            id: 'cement-kinshasa',
+            category: 'cement',
+            region: 'kinshasa',
+            currency: 'CDF',
+            unit: 'bag (50kg)',
+            averagePrice: 26_500,
+            minPrice: 24_000,
+            maxPrice: 30_000,
+            sampleCount: 12,
+            lastUpdated: now - 2 * DAY,
+        },
+        {
+            id: 'rebar-kinshasa',
+            category: 'rebar',
+            region: 'kinshasa',
+            currency: 'CDF',
+            unit: 'bar (12m)',
+            averagePrice: 21_500,
+            minPrice: 19_500,
+            maxPrice: 24_000,
+            sampleCount: 8,
+            lastUpdated: now - 3 * DAY,
+        },
+        {
+            id: 'blocks-kinshasa',
+            category: 'blocks',
+            region: 'kinshasa',
+            currency: 'CDF',
+            unit: 'piece',
+            averagePrice: 1_750,
+            minPrice: 1_500,
+            maxPrice: 2_000,
+            sampleCount: 15,
+            lastUpdated: now - 1 * DAY,
+        },
+        {
+            id: 'cement-cotonou',
+            category: 'cement',
+            region: 'cotonou',
+            currency: 'XOF',
+            unit: 'bag (50kg)',
+            averagePrice: 4_800,
+            minPrice: 4_500,
+            maxPrice: 5_200,
+            sampleCount: 10,
+            lastUpdated: now - 2 * DAY,
+        },
+    ];
+
+    for (const bm of benchmarks) {
+        const { id, ...data } = bm;
+        await db.collection('price_benchmarks').doc(id).set(data, { merge: true });
+    }
+
+    // --- Supplier Prices ---
+    const supplierPrices = [
+        {
+            id: 'demo-price-ciment-approved',
+            supplierId: supplier.uid,
+            supplierName: 'Quincaillerie Kin-Matériaux',
+            category: 'cement',
+            itemName: 'Ciment CILU 50 kg (42.5R)',
+            unitPrice: 27_000,
+            currency: 'CDF',
+            unit: 'bag (50kg)',
+            region: 'kinshasa',
+            effectiveDate: now - 4 * DAY,
+            approvedByAdmin: true,
+        },
+        {
+            id: 'demo-price-fer-pending',
+            supplierId: supplier.uid,
+            supplierName: 'Quincaillerie Kin-Matériaux',
+            category: 'rebar',
+            itemName: 'Fer à béton haute adhérence 12mm',
+            unitPrice: 22_500,
+            currency: 'CDF',
+            unit: 'bar (12m)',
+            region: 'kinshasa',
+            effectiveDate: now - 1 * DAY,
+            approvedByAdmin: false,
+        },
+        {
+            id: 'demo-price-toiture-pending',
+            supplierId: supplier.uid,
+            supplierName: 'Quincaillerie Kin-Matériaux',
+            category: 'roofing',
+            itemName: 'Tôle galvanisée BG28 (3m)',
+            unitPrice: 34_000,
+            currency: 'CDF',
+            unit: 'sheet',
+            region: 'kinshasa',
+            effectiveDate: now - 6 * HOUR,
+            approvedByAdmin: false,
+        },
+    ];
+
+    for (const sp of supplierPrices) {
+        const { id, ...data } = sp;
+        await db.collection('supplier_prices').doc(id).set(data, { merge: true });
+    }
+
+    // --- Vouchers & Voucher Requests ---
+    await db.collection('vouchers').doc('demo-voucher-active').set({
+        id: 'demo-voucher-active',
+        code: 'BON-DEMO01',
+        projectId: PROJECT_ID,
+        issuedBy: funder.uid,
+        supplierId: supplier.uid,
+        supplierName: 'Quincaillerie Kin-Matériaux',
+        category: 'construction',
+        amount: 450_000,
+        currency: 'CDF',
+        status: 'active',
+        description: '40 sacs de ciment CILU + transport chantier Kikwit',
+        createdAt: now - 2 * DAY,
+        expiresAt: now + 5 * DAY,
+    }, { merge: true });
+
+    await db.collection('voucher_requests').doc('demo-voucher-req-1').set({
+        id: 'demo-voucher-req-1',
+        requestedBy: operator.uid,
+        requesterName: 'Michel Opérateur',
+        farmId: FARM_ID,
+        projectId: PROJECT_ID,
+        category: 'feed',
+        amount: 320_000,
+        currency: 'CDF',
+        supplierName: 'Provenderie du Kwango',
+        description: '10 sacs aliment croissance poulet de chair (50kg)',
+        status: 'pending_approval',
+        createdAt: now - 5 * HOUR,
+    }, { merge: true });
+
+    // --- Poultry Batch ---
+    await db.collection('poultry_batches').doc('batch-kikwit-lot-a').set({
+        id: 'batch-kikwit-lot-a',
+        farmId: FARM_ID,
+        breed: 'Cobb 500 (Chair)',
+        initialCount: 500,
+        currentCount: 482,
+        hatchDate: now - 21 * DAY,
+        status: 'active',
+        mortalityLogs: [
+            { date: now - 18 * DAY, count: 10, cause: 'Stress transport initial', loggedBy: operator.uid },
+            { date: now - 10 * DAY, count: 8, cause: 'Chaleur nocturne', loggedBy: operator.uid },
+        ],
+        feedLogs: [
+            { date: now - 14 * DAY, bagsConsumed: 6, feedType: 'starter', costPerBag: 85_000, currency: 'CDF' },
+            { date: now - 7 * DAY, bagsConsumed: 9, feedType: 'grower', costPerBag: 82_000, currency: 'CDF' },
+        ],
+    }, { merge: true });
+
+    // --- IoT Sensor Readings & Alerts (Watchtower) ---
+    await db.collection('sensor_readings').doc('sensor-temp-poulailler-1').set({
+        deviceId: 'probe-kikwit-01',
+        farmId: FARM_ID,
+        zone: 'Poulailler Principal — Lot A',
+        type: 'temperature',
+        value: 28.4,
+        unit: '°C',
+        timestamp: now - 10 * 60 * 1000,
+    }, { merge: true });
+
+    await db.collection('sensor_readings').doc('sensor-hum-poulailler-1').set({
+        deviceId: 'probe-kikwit-02',
+        farmId: FARM_ID,
+        zone: 'Poulailler Principal — Lot A',
+        type: 'humidity',
+        value: 64,
+        unit: '%',
+        timestamp: now - 10 * 60 * 1000,
+    }, { merge: true });
+
+    await db.collection('sensor_readings').doc('sensor-water-tank-1').set({
+        deviceId: 'probe-kikwit-03',
+        farmId: FARM_ID,
+        zone: 'Château d’eau 2000L',
+        type: 'water_level',
+        value: 78,
+        unit: '%',
+        timestamp: now - 15 * 60 * 1000,
+    }, { merge: true });
+
+    await db.collection('sensor_alerts').doc('alert-temp-spike-1').set({
+        deviceId: 'probe-kikwit-01',
+        farmId: FARM_ID,
+        type: 'temperature',
+        severity: 'warning',
+        message: 'Pic thermique à 32.5°C détecté dans le Poulailler Principal (seuil: 31°C). Ventilation activée.',
+        value: 32.5,
+        threshold: 31.0,
+        timestamp: now - 2 * HOUR,
+        acknowledged: false,
+    }, { merge: true });
+
+    console.log('--- Émulateur alimenté avec succès ---');
+    console.log(`Opérateur    : operateur@ferme.local / ${PASSWORD} (uid ${operator.uid})`);
     console.log(`Investisseur : investisseur@ferme.local / ${PASSWORD} (uid ${funder.uid})`);
-    console.log(`Ferme : ${FARM_ID} · ${tasks.length} tâches · ${materials.length} matériaux`);
+    console.log(`Fournisseur  : fournisseur@ferme.local / ${PASSWORD} (uid ${supplier.uid})`);
+    console.log(`Ferme        : ${FARM_ID} · ${tasks.length} tâches · ${materials.length} matériaux · Bon actif: BON-DEMO01`);
 }
 
 seed()

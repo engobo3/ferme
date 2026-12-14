@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { FirebaseError } from 'firebase/app';
 import { formatMoney } from '@diaspora-trust/core-logic';
@@ -58,6 +58,7 @@ interface ValidateVoucherResult {
 export function VoucherScanner() {
     const [voucherCode, setVoucherCode] = useState('');
     const [voucher, setVoucher] = useState<Voucher | null>(null);
+    const [activeVouchers, setActiveVouchers] = useState<Voucher[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [lookupError, setLookupError] = useState<string | null>(null);
 
@@ -67,10 +68,37 @@ export function VoucherScanner() {
     const [redeemError, setRedeemError] = useState<string | null>(null);
     const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
 
-    const handleLookup = async () => {
-        const code = voucherCode.trim();
+    React.useEffect(() => {
+        const unsub = onSnapshot(
+            collection(db, 'vouchers'),
+            (snap) => {
+                const list: Voucher[] = snap.docs.map(d => {
+                    const data = d.data() as Record<string, unknown>;
+                    const rawExpires = data.expiresAt as number | { toMillis?: () => number } | undefined;
+                    const expiresAt = typeof rawExpires === 'number' ? rawExpires : rawExpires?.toMillis?.() ?? 0;
+                    return {
+                        ...(data as unknown as Voucher),
+                        id: d.id,
+                        expiresAt,
+                        amountRedeemed: (data.amountRedeemed as number) ?? 0,
+                        redemptions: (data.redemptions as Voucher['redemptions']) ?? [],
+                        restrictedTo: (data.restrictedTo as SupplierCategory[]) ?? [],
+                    };
+                });
+                setActiveVouchers(list.filter(v => v.status === 'active' || v.status === 'partially-redeemed'));
+            },
+            () => {
+                // Ignore listener errors if offline/unauthed
+            }
+        );
+        return () => unsub();
+    }, []);
+
+    const handleLookupCode = async (rawCode: string) => {
+        const code = rawCode.trim();
         if (!code) return;
 
+        setVoucherCode(code);
         setIsLoading(true);
         setLookupError(null);
         setVoucher(null);
@@ -85,7 +113,6 @@ export function VoucherScanner() {
             }
 
             const data = snap.data() as Record<string, unknown>;
-            // expiresAt peut être un nombre (epoch ms) ou un Timestamp Firestore.
             const rawExpires = data.expiresAt as number | { toMillis?: () => number } | undefined;
             const expiresAt = typeof rawExpires === 'number'
                 ? rawExpires
@@ -101,7 +128,6 @@ export function VoucherScanner() {
             };
 
             setVoucher(loaded);
-            // Pré-remplir avec le solde restant — modifiable pour un paiement partiel.
             setRedeemAmount(String(Math.max(0, loaded.amount - loaded.amountRedeemed)));
             setItemsText('');
         } catch (error: unknown) {
@@ -115,6 +141,8 @@ export function VoucherScanner() {
             setIsLoading(false);
         }
     };
+
+    const handleLookup = () => handleLookupCode(voucherCode);
 
     const handleRedeem = async () => {
         if (!voucher) return;
@@ -183,7 +211,6 @@ export function VoucherScanner() {
         !isExpired &&
         (voucher.status === 'active' || voucher.status === 'partially-redeemed') &&
         remaining > 0;
-    // Statut affiché : un bon actif mais périmé est montré « Expiré ».
     const displayStatus: Voucher['status'] = !voucher
         ? 'active'
         : isExpired && voucher.status !== 'fully-redeemed' && voucher.status !== 'cancelled'
@@ -201,7 +228,7 @@ export function VoucherScanner() {
                         value={voucherCode}
                         onChange={e => setVoucherCode(e.target.value)}
                         onKeyDown={e => e.key === 'Enter' && handleLookup()}
-                        placeholder="Entrer le code du bon…"
+                        placeholder="Entrer le code du bon (ex: BON-DEMO-01)…"
                         className="flex-1 min-h-12 border border-slate-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-brand-600"
                     />
                     <button
@@ -212,6 +239,24 @@ export function VoucherScanner() {
                         {isLoading ? 'Recherche…' : 'Chercher'}
                     </button>
                 </div>
+
+                {activeVouchers.length > 0 && (
+                    <div className="mt-4 pt-3 border-t border-line">
+                        <p className="text-xs font-medium text-slate-500 mb-2">Bons actifs disponibles :</p>
+                        <div className="flex flex-wrap gap-2">
+                            {activeVouchers.map(v => (
+                                <button
+                                    key={v.id}
+                                    type="button"
+                                    onClick={() => handleLookupCode(v.id)}
+                                    className="px-3 py-1.5 rounded-lg border border-brand-600/30 bg-brand-100/50 text-brand-700 text-xs font-semibold hover:bg-brand-100 transition-colors"
+                                >
+                                    {v.id} · {formatMoney(v.amount - v.amountRedeemed, asCurrency(v.currency))}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
 
                 {lookupError && (
                     <p role="alert" className="mt-3 rounded-lg px-4 py-3 text-sm font-medium bg-danger-soft text-danger">

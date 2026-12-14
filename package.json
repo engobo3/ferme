@@ -15,6 +15,7 @@
     "build:all": "npx nx run-many -t build",
     "lint:all": "npx nx run-many -t lint",
     "test:all": "npx nx run-many -t test",
+    "seed:emulator": "node scripts/seed-emulator.js",
     "deploy:functions": "npx nx run functions:build && firebase deploy --only functions",
     "deploy:web": "npx nx run investor-web:build && firebase deploy --only hosting"
   },

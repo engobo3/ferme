@@ -2,14 +2,18 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import type { TaskStatus } from '@diaspora-trust/core-logic';
 import { getTaskStatusDisplay } from '../hooks/useTaskStatus';
+import { useI18n } from '../i18n/I18nProvider';
+import type { Locale } from '../i18n/strings';
 
 interface StatusBadgeProps {
     status: TaskStatus;
     size?: 'sm' | 'md' | 'lg';
+    locale?: Locale;
 }
 
-export function StatusBadge({ status, size = 'md' }: StatusBadgeProps) {
-    const display = getTaskStatusDisplay(status);
+export function StatusBadge({ status, size = 'md', locale }: StatusBadgeProps) {
+    const { locale: contextLocale } = useI18n();
+    const display = getTaskStatusDisplay(status, locale ?? contextLocale);
     const fontSize = size === 'sm' ? 10 : size === 'lg' ? 16 : 12;
     const padding = size === 'sm' ? 4 : size === 'lg' ? 10 : 6;
 

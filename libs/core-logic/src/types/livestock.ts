@@ -2,6 +2,9 @@
 export interface PoultryBatch {
     id: string;
     farmId: string;
+    managerId?: string;
+    region?: import('../region').RegionId;
+    currency?: import('../region').CurrencyCode;
     batchNumber: string;
     initialCount: number;
     currentCount: number;

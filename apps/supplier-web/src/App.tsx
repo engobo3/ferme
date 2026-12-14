@@ -1,19 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { SupplierAuth } from './components/SupplierAuth';
 import { RegionSelector } from './components/RegionSelector';
 import { RegionProvider, useRegion } from './lib/region';
+import { auth } from './lib/firebase';
 import { VoucherScanner } from './features/voucher-redeem/VoucherScanner';
 import { PriceSubmission } from './features/inventory/PriceSubmission';
 
 type Tab = 'vouchers' | 'prices';
 
 function AppShell() {
-    const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const [user, setUser] = useState<FirebaseUser | null>(null);
+    const [authLoading, setAuthLoading] = useState(true);
     const [activeTab, setActiveTab] = useState<Tab>('vouchers');
     const { region } = useRegion();
 
-    if (!isAuthenticated) {
-        return <SupplierAuth onAuth={() => setIsAuthenticated(true)} />;
+    useEffect(() => {
+        const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+            setUser(firebaseUser);
+            setAuthLoading(false);
+        });
+        return () => unsub();
+    }, []);
+
+    if (authLoading) {
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-page text-slate-600 text-sm">
+                Chargement…
+            </div>
+        );
+    }
+
+    if (!user) {
+        return <SupplierAuth onAuth={() => setUser(auth.currentUser)} />;
     }
 
     const tabs: { id: Tab; label: string }[] = [
@@ -34,21 +53,32 @@ function AppShell() {
 
                     <RegionSelector />
 
-                    <nav className="flex gap-2" aria-label="Navigation principale">
-                        {tabs.map(tab => (
-                            <button
-                                key={tab.id}
-                                onClick={() => setActiveTab(tab.id)}
-                                className={`min-h-11 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                                    activeTab === tab.id
-                                        ? 'bg-brand-100 text-brand-700'
-                                        : 'text-slate-600 hover:bg-surface-muted'
-                                }`}
-                            >
-                                {tab.label}
-                            </button>
-                        ))}
-                    </nav>
+                    <div className="flex items-center gap-2">
+                        <nav className="flex gap-2" role="tablist" aria-label="Navigation principale">
+                            {tabs.map(tab => (
+                                <button
+                                    key={tab.id}
+                                    role="tab"
+                                    aria-selected={activeTab === tab.id}
+                                    onClick={() => setActiveTab(tab.id)}
+                                    className={`min-h-11 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                                        activeTab === tab.id
+                                            ? 'bg-brand-100 text-brand-700'
+                                            : 'text-slate-600 hover:bg-surface-muted'
+                                    }`}
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </nav>
+                        <button
+                            onClick={() => signOut(auth)}
+                            className="min-h-11 px-3 py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-danger hover:bg-danger-soft transition-colors"
+                            title="Se déconnecter"
+                        >
+                            Déconnexion
+                        </button>
+                    </div>
                 </div>
             </header>
 

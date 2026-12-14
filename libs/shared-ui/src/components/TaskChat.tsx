@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet } from 'react-native';
+import { colors, spacing, radius, typeScale, MIN_TOUCH_TARGET } from '../theme/tokens';
+import { useI18n } from '../i18n/I18nProvider';
 
 export interface ChatMessage {
     id: string;
@@ -17,7 +19,14 @@ interface TaskChatProps {
 }
 
 export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
+    const { t } = useI18n();
     const [input, setInput] = useState('');
+
+    // FlatList is inverted, so sort newest-first regardless of caller ordering
+    const sortedMessages = useMemo(
+        () => [...messages].sort((a, b) => b.timestamp - a.timestamp),
+        [messages]
+    );
 
     const handleSend = () => {
         const trimmed = input.trim();
@@ -29,7 +38,7 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
     return (
         <View style={styles.container}>
             <FlatList
-                data={messages}
+                data={sortedMessages}
                 keyExtractor={m => m.id}
                 inverted
                 renderItem={({ item }) => {
@@ -50,11 +59,12 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
                     style={styles.input}
                     value={input}
                     onChangeText={setInput}
-                    placeholder="Message..."
+                    placeholder={t('chat.placeholder')}
+                    placeholderTextColor={colors.textFaint}
                     onSubmitEditing={handleSend}
                 />
                 <TouchableOpacity style={styles.sendButton} onPress={handleSend}>
-                    <Text style={styles.sendText}>Envoyer</Text>
+                    <Text style={styles.sendText}>{t('common.send')}</Text>
                 </TouchableOpacity>
             </View>
         </View>
@@ -63,15 +73,15 @@ export function TaskChat({ messages, currentUserId, onSend }: TaskChatProps) {
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    bubble: { padding: 10, borderRadius: 12, marginVertical: 4, marginHorizontal: 12, maxWidth: '80%' },
-    myBubble: { backgroundColor: '#2563EB', alignSelf: 'flex-end' },
-    theirBubble: { backgroundColor: '#F3F4F6', alignSelf: 'flex-start' },
-    senderName: { fontSize: 11, color: '#6B7280', marginBottom: 2, fontWeight: '600' },
-    messageText: { fontSize: 14, color: '#1F2937' },
-    myText: { color: '#FFFFFF' },
-    timestamp: { fontSize: 10, color: '#9CA3AF', marginTop: 4, alignSelf: 'flex-end' },
-    inputRow: { flexDirection: 'row', padding: 8, borderTopWidth: 1, borderTopColor: '#E5E7EB' },
-    input: { flex: 1, borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 8, fontSize: 14 },
-    sendButton: { marginLeft: 8, backgroundColor: '#2563EB', borderRadius: 20, paddingHorizontal: 16, justifyContent: 'center' },
-    sendText: { color: '#FFFFFF', fontWeight: '600', fontSize: 14 },
+    bubble: { padding: spacing.md, borderRadius: radius.md, marginVertical: spacing.xs, marginHorizontal: spacing.md, maxWidth: '80%' },
+    myBubble: { backgroundColor: colors.primary, alignSelf: 'flex-end' },
+    theirBubble: { backgroundColor: colors.surfaceMuted, alignSelf: 'flex-start' },
+    senderName: { fontSize: typeScale.caption, color: colors.textMuted, marginBottom: 2, fontWeight: '600' },
+    messageText: { fontSize: typeScale.label, color: colors.text },
+    myText: { color: colors.onPrimary },
+    timestamp: { fontSize: 10, color: colors.textFaint, marginTop: spacing.xs, alignSelf: 'flex-end' },
+    inputRow: { flexDirection: 'row', padding: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border },
+    input: { flex: 1, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.full, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, fontSize: typeScale.label, color: colors.text, minHeight: MIN_TOUCH_TARGET },
+    sendButton: { marginLeft: spacing.sm, backgroundColor: colors.primary, borderRadius: radius.full, paddingHorizontal: spacing.lg, justifyContent: 'center', minHeight: MIN_TOUCH_TARGET },
+    sendText: { color: colors.onPrimary, fontWeight: '600', fontSize: typeScale.label },
 });

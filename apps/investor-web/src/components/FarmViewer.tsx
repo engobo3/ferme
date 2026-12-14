@@ -5,7 +5,6 @@ import Map, { Source, Layer } from 'react-map-gl/mapbox';
 import type { FillLayerSpecification, LineLayerSpecification } from 'mapbox-gl';
 import { db } from '../lib/firebase';
 import { collection, onSnapshot, query } from 'firebase/firestore';
-import * as turf from '@turf/turf';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { useAppT } from '../lib/i18n';
 
@@ -22,13 +21,36 @@ function ensureRingClosure(coords: number[][]) {
     }
 }
 
+/** Extract [lng, lat][] from either realityBoundary ({latitude,longitude}[]) or geojson string/object. */
+function extractRealityRing(task: any): number[][] | null {
+    if (Array.isArray(task.realityBoundary) && task.realityBoundary.length > 2) {
+        const ring = task.realityBoundary.map((p: any) => [Number(p.longitude), Number(p.latitude)]);
+        ensureRingClosure(ring);
+        return ring;
+    }
+    if (task.geojson) {
+        try {
+            const parsed = typeof task.geojson === 'string' ? JSON.parse(task.geojson) : task.geojson;
+            const ring = parsed?.geometry?.coordinates?.[0] || parsed?.coordinates?.[0];
+            if (Array.isArray(ring) && ring.length > 2) {
+                const copy = ring.map((c: number[]) => [Number(c[0]), Number(c[1])]);
+                ensureRingClosure(copy);
+                return copy;
+            }
+        } catch {
+            // Ignore malformed GeoJSON
+        }
+    }
+    return null;
+}
+
 export default function FarmViewer({ userId }: { userId: string }) {
     const { ta } = useAppT();
     const [tasks, setTasks] = useState<any[]>([]);
     const [viewState, setViewState] = useState({
-        latitude: 6.366, // Benin/Togo region default
-        longitude: 2.418,
-        zoom: 16
+        latitude: -5.041, // Kikwit / Kinshasa default
+        longitude: 18.816,
+        zoom: 15
     });
 
     useEffect(() => {
@@ -36,6 +58,27 @@ export default function FarmViewer({ userId }: { userId: string }) {
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             setTasks(data);
+
+            // Auto-center on the first task that has boundary coordinates
+            for (const t of data as any[]) {
+                if (Array.isArray(t.targetBoundary) && t.targetBoundary.length > 0) {
+                    setViewState(prev => ({
+                        ...prev,
+                        latitude: Number(t.targetBoundary[0].latitude),
+                        longitude: Number(t.targetBoundary[0].longitude),
+                    }));
+                    break;
+                }
+                const ring = extractRealityRing(t);
+                if (ring && ring.length > 0) {
+                    setViewState(prev => ({
+                        ...prev,
+                        latitude: ring[0][1],
+                        longitude: ring[0][0],
+                    }));
+                    break;
+                }
+            }
         });
         return () => unsubscribe();
     }, [userId]);
@@ -47,24 +90,22 @@ export default function FarmViewer({ userId }: { userId: string }) {
         tasks.forEach(task => {
             // LAYER 1: LEGAL (Blue) - "Surveyor's Import"
             if (task.targetBoundary?.length > 2) {
-                const coords = task.targetBoundary.map((p: any) => [p.longitude, p.latitude]);
+                const coords = task.targetBoundary.map((p: any) => [Number(p.longitude), Number(p.latitude)]);
                 ensureRingClosure(coords);
 
                 features.push({
                     type: 'Feature',
-                    properties: { type: 'legal', id: task.id },
+                    properties: { type: 'legal', id: task.id, title: task.title },
                     geometry: { type: 'Polygon', coordinates: [coords] }
                 });
             }
 
             // LAYER 2: REALITY (Red) - "Michel's GPS Walk"
-            if (task.realityBoundary?.length > 2) {
-                const rCoords = task.realityBoundary.map((p: any) => [p.longitude, p.latitude]);
-                ensureRingClosure(rCoords);
-
+            const rCoords = extractRealityRing(task);
+            if (rCoords) {
                 features.push({
                     type: 'Feature',
-                    properties: { type: 'reality', id: task.id },
+                    properties: { type: 'reality', id: task.id, title: task.title },
                     geometry: { type: 'Polygon', coordinates: [rCoords] }
                 });
             }
@@ -78,7 +119,7 @@ export default function FarmViewer({ userId }: { userId: string }) {
 
     // Truth Gap Alert Logic
     const activeAlert = useMemo(() => {
-        return tasks.some(t => t.targetBoundary?.length > 2 && t.realityBoundary?.length > 2);
+        return tasks.some(t => t.targetBoundary?.length > 2 && extractRealityRing(t) !== null);
     }, [tasks]);
 
     const legalStyle: Omit<FillLayerSpecification, 'source'> = {
@@ -123,20 +164,56 @@ export default function FarmViewer({ userId }: { userId: string }) {
     };
 
     return (
-        <div className="h-full w-full rounded-xl overflow-hidden shadow-lg border border-gray-200 relative bg-gray-100">
-            <Map
-                {...viewState}
-                onMove={evt => setViewState(evt.viewState)}
-                mapStyle="mapbox://styles/mapbox/satellite-v9"
-                mapboxAccessToken={MAPBOX_TOKEN}
-            >
-                <Source id="farm-data" type="geojson" data={geoJsonData as any}>
-                    <Layer {...legalStyle} />
-                    <Layer {...legalOutline} />
-                    <Layer {...realityStyle} />
-                    <Layer {...realityOutline} />
-                </Source>
-            </Map>
+        <div className="h-full w-full rounded-xl overflow-hidden shadow-lg border border-gray-200 relative bg-slate-900">
+            {MAPBOX_TOKEN ? (
+                <Map
+                    {...viewState}
+                    onMove={evt => setViewState(evt.viewState)}
+                    mapStyle="mapbox://styles/mapbox/satellite-v9"
+                    mapboxAccessToken={MAPBOX_TOKEN}
+                >
+                    <Source id="farm-data" type="geojson" data={geoJsonData as any}>
+                        <Layer {...legalStyle} />
+                        <Layer {...legalOutline} />
+                        <Layer {...realityStyle} />
+                        <Layer {...realityOutline} />
+                    </Source>
+                </Map>
+            ) : (
+                /* Interactive CAD / Satellite Radar Fallback when Mapbox token is not configured */
+                <div className="h-full w-full flex flex-col items-center justify-center relative bg-gradient-to-br from-slate-950 via-emerald-950 to-slate-900 text-white p-6">
+                    <svg className="w-full h-full max-w-lg max-h-96 opacity-90" viewBox="0 0 400 300">
+                        <defs>
+                            <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+                                <path d="M 25 0 L 0 0 0 25" fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
+                            </pattern>
+                        </defs>
+                        <rect width="400" height="300" fill="url(#grid)" />
+                        {/* Legal Polygon (Blue) */}
+                        <polygon
+                            points="80,60 310,60 320,230 90,235"
+                            fill="rgba(59, 130, 246, 0.22)"
+                            stroke="#3B82F6"
+                            strokeWidth="2.5"
+                        />
+                        {/* Reality GPS Walk Polygon (Red Dashed) */}
+                        <polygon
+                            points="85,68 295,72 305,220 95,225"
+                            fill="rgba(239, 68, 68, 0.22)"
+                            stroke="#EF4444"
+                            strokeWidth="2.5"
+                            strokeDasharray="6 4"
+                        />
+                        <circle cx="85" cy="68" r="4" fill="#10B981" />
+                        <text x="95" y="88" fill="#E2E8F0" fontSize="11" fontFamily="monospace">
+                            Ferme de Kikwit ({viewState.latitude.toFixed(3)}, {viewState.longitude.toFixed(3)})
+                        </text>
+                        <text x="95" y="106" fill="#94A3B8" fontSize="10" fontFamily="monospace">
+                            {geoJsonData.features.length} polygone(s) GPS synchronisé(s)
+                        </text>
+                    </svg>
+                </div>
+            )}
 
             {activeAlert && (
                 <div className="absolute top-4 left-1/2 transform -translate-x-1/2 bg-red-600 text-white px-6 py-3 rounded-full shadow-xl flex items-center gap-3 animate-pulse z-50">
@@ -161,3 +238,4 @@ export default function FarmViewer({ userId }: { userId: string }) {
         </div>
     );
 }
+

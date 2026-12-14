@@ -5,6 +5,7 @@ import storage from '@react-native-firebase/storage';
 import firestore from '@react-native-firebase/firestore';
 
 const QUEUE_KEY = 'MEDIA_UPLOAD_QUEUE';
+const MAX_RETRIES = 5;
 
 export interface MediaJob {
     id: string;
@@ -86,7 +87,9 @@ class MediaQueueService {
         }
 
         const queue = await this.getQueue();
-        const pendingJobs = queue.filter(j => j.status === 'pending' || j.status === 'failed');
+        const pendingJobs = queue.filter(
+            j => (j.status === 'pending' || j.status === 'failed') && j.retryCount < MAX_RETRIES
+        );
 
         if (pendingJobs.length === 0) return;
 
@@ -104,6 +107,7 @@ class MediaQueueService {
     private async processJob(job: MediaJob) {
         try {
             console.log(`[MediaQueue] Uploading ${job.id}...`);
+            await this.updateJobStatus(job.id, 'uploading', false);
 
             // A. Check if file exists
             const fileInfo = await FileSystem.getInfoAsync(job.localPath);
@@ -121,10 +125,16 @@ class MediaQueueService {
             // C. Update Firestore
             // We append to the 'evidence' array or update a field
             if (job.fieldName === 'evidence') {
+                const isVideo = String(job.metadata?.type || '').startsWith('video') || job.storagePath.endsWith('.mp4');
+                const mediaFields = isVideo
+                    ? { videoUrl: downloadUrl, url: downloadUrl }
+                    : { photoUrl: downloadUrl, url: downloadUrl };
+
                 await firestore().collection(job.firestoreCollection).doc(job.firestoreId).update({
                     evidence: firestore.FieldValue.arrayUnion({
+                        timestamp: Date.now(),
                         ...job.metadata,
-                        url: downloadUrl,
+                        ...mediaFields,
                         uploadedAt: Date.now(),
                         source: 'offline-queue',
                         networkType: (await NetInfo.fetch()).type // Track if uploaded via Starlink/WiFi or Cell
@@ -142,7 +152,7 @@ class MediaQueueService {
 
         } catch (error) {
             console.error(`[MediaQueue] Failed ${job.id}`, error);
-            await this.updateJobStatus(job.id, 'failed');
+            await this.updateJobStatus(job.id, 'failed', true);
             // Notify so UI shows Red
             this.notifyListeners(await this.getQueue());
         }
@@ -165,12 +175,14 @@ class MediaQueueService {
         await this.saveQueue(newQueue);
     }
 
-    private async updateJobStatus(id: string, status: MediaJob['status']) {
+    private async updateJobStatus(id: string, status: MediaJob['status'], incrementRetry = true) {
         const queue = await this.getQueue();
         const index = queue.findIndex(j => j.id === id);
         if (index > -1) {
             queue[index].status = status;
-            queue[index].retryCount += 1;
+            if (incrementRetry) {
+                queue[index].retryCount += 1;
+            }
             await this.saveQueue(queue);
         }
     }

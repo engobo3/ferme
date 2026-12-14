@@ -82,21 +82,23 @@ export function regionForCurrency(currency?: string | null): Region {
  */
 export function formatMoney(
     amount: number,
-    currency: CurrencyCode = 'CDF',
+    currency: CurrencyCode | string = 'CDF',
     locale?: string,
 ): string {
-    const resolvedLocale = locale ?? regionForCurrency(currency).locale;
-    const fractionDigits = currency === 'USD' ? 2 : 0;
+    const safeCurrency: CurrencyCode =
+        currency === 'XOF' || currency === 'USD' ? currency : 'CDF';
+    const resolvedLocale = locale ?? regionForCurrency(safeCurrency).locale;
+    const fractionDigits = safeCurrency === 'USD' ? 2 : 0;
     try {
         return new Intl.NumberFormat(resolvedLocale, {
             style: 'currency',
-            currency,
+            currency: safeCurrency,
             minimumFractionDigits: 0,
             maximumFractionDigits: fractionDigits,
         }).format(amount);
     } catch {
         // Hermes/older engines without full ICU currency data
-        return `${Math.round(amount).toLocaleString('fr-FR')} ${currency}`;
+        return `${Math.round(amount).toLocaleString('fr-FR')} ${safeCurrency}`;
     }
 }
 
@@ -111,8 +113,10 @@ const COMPACT_SYMBOLS: Record<CurrencyCode, string> = {
  * Implemented manually — Hermes' Intl does not reliably support
  * `notation: 'compact'` on all Android versions in the field.
  */
-export function formatMoneyCompact(amount: number, currency: CurrencyCode = 'CDF'): string {
-    const symbol = COMPACT_SYMBOLS[currency];
+export function formatMoneyCompact(amount: number, currency: CurrencyCode | string = 'CDF'): string {
+    const safeCurrency: CurrencyCode =
+        currency === 'XOF' || currency === 'USD' ? currency : 'CDF';
+    const symbol = COMPACT_SYMBOLS[safeCurrency];
     const abs = Math.abs(amount);
     const sign = amount < 0 ? '-' : '';
     const one = (v: number) =>
@@ -135,4 +139,53 @@ export function isPlausibleMsisdn(phone: string, region: Region): boolean {
         return national.length >= 8 && national.length <= 10;
     }
     return digits.length >= 8 && digits.length <= 10;
+}
+
+/**
+ * Resolve the PawaPay correspondent and ISO-3166-1 alpha-3 country code
+ * from a recipient phone number and optional region / currency.
+ */
+export function resolveMobileMoneyCorrespondent(
+    phone: string,
+    regionId?: RegionId | null,
+    currency?: CurrencyCode | string | null,
+): {
+    correspondent: string;
+    countryIso3: 'COD' | 'BEN';
+    region: Region;
+} {
+    const digits = phone.replace(/\D/g, '');
+    let region = regionId ? getRegion(regionId) : currency ? regionForCurrency(currency) : REGIONS[DEFAULT_REGION_ID];
+
+    if (digits.startsWith('229')) {
+        region = REGIONS.cotonou;
+    } else if (digits.startsWith('243')) {
+        region = REGIONS.kinshasa;
+    }
+
+    if (region.id === 'cotonou') {
+        const national = digits.startsWith('229') ? digits.slice(3) : digits;
+        // Moov Benin prefixes typically start with 0194..0199 / 94..99 / 64..65
+        const isMoov = /^(01)?(64|65|94|95|98|99)/.test(national);
+        return {
+            correspondent: isMoov ? 'MOOV_BEN' : 'MTN_MOMO_BEN',
+            countryIso3: 'BEN',
+            region,
+        };
+    }
+
+    const national = digits.startsWith('243') ? digits.slice(3) : digits.replace(/^0/, '');
+    // DRC prefixes: Vodacom M-Pesa (81, 82, 83), Airtel (97, 98, 99), Orange (80, 84, 85, 89)
+    let correspondent = 'VODACOM_MPESA_COD';
+    if (/^(97|98|99)/.test(national)) {
+        correspondent = 'AIRTEL_COD';
+    } else if (/^(80|84|85|89)/.test(national)) {
+        correspondent = 'ORANGE_COD';
+    }
+
+    return {
+        correspondent,
+        countryIso3: 'COD',
+        region,
+    };
 }

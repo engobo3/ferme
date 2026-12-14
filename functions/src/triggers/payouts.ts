@@ -29,40 +29,31 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
     const db = admin.firestore();
     const payoutId = uuidv4();
 
-    // --- Security: 24h Rolling Payout Velocity Limit ---
-    const DAILY_PAYOUT_LIMIT = 10000; // Max $10,000 equivalent per 24h
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    // --- Security: 24h Rolling Payout Velocity Limit (Currency-Aware) ---
+    // Equivalent to ~$10,000 USD per 24h in each launch currency
+    const DAILY_LIMIT_BY_CURRENCY: Record<string, number> = {
+        CDF: 28_000_000,
+        XOF: 6_000_000,
+        USD: 10_000,
+    };
+    const twentyFourHoursAgoMs = Date.now() - 24 * 60 * 60 * 1000;
 
     const recentPayoutsSnap = await db.collection("transactions")
         .where("userId", "==", funderId)
         .where("type", "==", "payout")
-        .where("createdAt", ">=", twentyFourHoursAgo)
         .get();
 
-    let recentTotal = 0;
-    recentPayoutsSnap.forEach(doc => {
-        recentTotal += doc.data().amount || 0;
+    const recentTotalsByCurrency: Record<string, number> = {};
+    recentPayoutsSnap.forEach(docSnap => {
+        const d = docSnap.data();
+        const createdMs = typeof d.createdAt === 'number'
+            ? d.createdAt
+            : d.createdAt?.toMillis?.() ?? 0;
+        if (createdMs >= twentyFourHoursAgoMs && d.status !== 'failed') {
+            const curr = d.currency || 'CDF';
+            recentTotalsByCurrency[curr] = (recentTotalsByCurrency[curr] || 0) + (Number(d.amount) || 0);
+        }
     });
-
-    // We'll check the actual task amount inside the transaction,
-    // but do a pre-check here to fail fast
-    if (recentTotal >= DAILY_PAYOUT_LIMIT) {
-        // Audit log the blocked attempt
-        await db.collection("audit_logs").add({
-            action: 'payout_velocity_blocked',
-            userId: funderId,
-            recentTotal,
-            limit: DAILY_PAYOUT_LIMIT,
-            taskId,
-            severity: 'critical',
-            timestamp: admin.firestore.FieldValue.serverTimestamp(),
-        });
-
-        throw new functions.https.HttpsError(
-            "resource-exhausted",
-            `Daily payout limit exceeded. You've disbursed ${recentTotal} in the last 24h (limit: ${DAILY_PAYOUT_LIMIT}). Contact support for manual override.`
-        );
-    }
 
     // --- Pre-Transaction Idempotency Check ---
     // Uses a dedicated lock document for transactional safety
@@ -96,8 +87,19 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("failed-precondition", `Task must be 'in_review'. Current: ${taskData.status}`);
         }
 
-        const payoutAmount = taskData.payoutAmount || 0;
-        const currentBalance = funderData.availableBalance || 0;
+        const payoutAmount = Number(taskData.payoutAmount) || 0;
+        const payoutCurrency = taskData.payoutCurrency || (funderData.region === 'cotonou' ? 'XOF' : 'CDF');
+        const dailyLimit = DAILY_LIMIT_BY_CURRENCY[payoutCurrency] ?? DAILY_LIMIT_BY_CURRENCY.CDF;
+        const recentTotal = recentTotalsByCurrency[payoutCurrency] || 0;
+
+        if (recentTotal + payoutAmount > dailyLimit) {
+            throw new functions.https.HttpsError(
+                "resource-exhausted",
+                `Daily payout limit exceeded for ${payoutCurrency}. Disbursed ${recentTotal} in last 24h (limit: ${dailyLimit}).`
+            );
+        }
+
+        const currentBalance = Number(funderData.availableBalance) || 0;
 
         if (currentBalance < payoutAmount) {
             throw new functions.https.HttpsError("resource-exhausted", "Insufficient wallet balance.");
@@ -109,27 +111,31 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("not-found", "Operator profile not found.");
         }
         const operatorData = operatorDoc.data()!;
-        const recipientPhoneNumber = operatorData.phoneNumber;
-        if (!recipientPhoneNumber || !/^\+?[0-9]{10,}$/.test(recipientPhoneNumber)) {
+        const recipientPhoneNumber = operatorData.phoneNumber || operatorData.phone;
+        const digitsOnly = String(recipientPhoneNumber || '').replace(/\D/g, '');
+        if (!recipientPhoneNumber || digitsOnly.length < 8 || digitsOnly.length > 15) {
             throw new functions.https.HttpsError("invalid-argument",
                 "Operator phone number is missing or invalid. Cannot process payout.");
         }
-        const payoutCurrency = taskData.payoutCurrency || "CDF";
+
+        const now = Date.now();
 
         // Set lock document to prevent duplicate processing
-        transaction.set(lockRef, { taskId, payoutId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+        transaction.set(lockRef, { taskId, payoutId, createdAt: now });
 
         // Atomic DB updates
         transaction.update(funderRef, {
             availableBalance: currentBalance - payoutAmount,
-            totalInvested: (funderData.totalInvested || 0) + payoutAmount,
+            totalInvested: (Number(funderData.totalInvested) || 0) + payoutAmount,
+            updatedAt: now,
         });
 
         transaction.update(taskRef, {
             status: 'completed',
             isPaid: true,
             payoutId,
-            paidAt: admin.firestore.FieldValue.serverTimestamp(),
+            paidAt: now,
+            updatedAt: now,
         });
 
         const transactionRef = db.collection("transactions").doc(payoutId);
@@ -140,10 +146,10 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             currency: payoutCurrency,
             type: 'payout',
             relatedId: taskId,
-            description: `Payout for task ${taskData.title}`,
+            description: `Paiement tâche : ${taskData.title}`,
             status: 'pending',
             recipient: recipientPhoneNumber,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            createdAt: now,
         });
 
         // Return data needed for post-transaction payout call

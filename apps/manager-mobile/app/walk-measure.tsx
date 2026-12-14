@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Alert, Dimensions, ActivityIndicator } from 'react-native';
-import MapView, { Polyline, Polygon, Marker, PROVIDER_DEFAULT, Region } from 'react-native-maps';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
+import MapView, { Polyline, Polygon, Marker, PROVIDER_DEFAULT } from 'react-native-maps';
 import * as Location from 'expo-location';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as turf from '@turf/turf';
@@ -9,8 +9,6 @@ import auth from '@react-native-firebase/auth';
 import { Ionicons } from '@expo/vector-icons';
 import { Task } from '@diaspora-trust/core-logic';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET } from '@diaspora-trust/shared-ui';
-
-const { width } = Dimensions.get('window');
 
 interface Coordinate {
     latitude: number;
@@ -63,10 +61,16 @@ export default function WalkToMeasureScreen() {
 
             // Get initial location
             const location = await Location.getCurrentPositionAsync({});
-            setUserLocation({
+            const initialCoord = {
                 latitude: location.coords.latitude,
-                longitude: location.coords.longitude
-            });
+                longitude: location.coords.longitude,
+            };
+            setUserLocation(initialCoord);
+            mapRef.current?.animateToRegion({
+                ...initialCoord,
+                latitudeDelta: 0.005,
+                longitudeDelta: 0.005,
+            }, 500);
 
             // Start watching regardless of measuring state, just to show blue dot
             locationSubscription.current = await Location.watchPositionAsync(
@@ -120,36 +124,7 @@ export default function WalkToMeasureScreen() {
         setCoordinates(prev => prev.slice(0, -1));
     };
 
-    const verifyLocationMatch = () => {
-        if (!userLocation || targetBoundary.length === 0) return;
-
-        // Simple verification: Check if user is within 20m of ANY target corner
-        const userPoint = turf.point([userLocation.longitude, userLocation.latitude]);
-        let matched = false;
-
-        for (const target of targetBoundary) {
-            const targetPoint = turf.point([target.longitude, target.latitude]);
-            const distance = turf.distance(userPoint, targetPoint, { units: 'meters' });
-            if (distance <= 20) {
-                matched = true;
-                break;
-            }
-        }
-
-        if (matched) {
-            // Mock success
-            // In real app, we might calculate overlapping area or more complex check
-            Alert.alert('Succès', 'Position vérifiée ! Vous êtes à un coin valide.');
-            // Calculate area of target boundary to save
-            setCoordinates(targetBoundary); // Adopt the target as the measured result
-            calculateArea(targetBoundary);
-            saveMeasurement(true); // Auto-save
-        } else {
-            Alert.alert('Vérification échouée', 'Vous n’êtes pas assez proche d’un coin de la limite désignée.');
-        }
-    };
-
-    const calculateArea = (coordsToUse = coordinates) => {
+    const calculateArea = (coordsToUse = coordinates): number => {
         // Close the polygon
         const closedCoords = [...coordsToUse];
         if (
@@ -166,45 +141,79 @@ export default function WalkToMeasureScreen() {
         const areaHectares = areaSqMeters / 10000;
 
         setCurrentArea(areaHectares);
+        return areaHectares;
     };
 
-    // const { } = useLocalSearchParams(); // Already destructured above
+    const verifyLocationMatch = () => {
+        if (!userLocation || targetBoundary.length === 0) return;
 
-    const saveMeasurement = async (instant = false) => {
-        if (!instant && (currentArea === null || coordinates.length === 0)) return;
+        // Check if user is within 20m of ANY target corner
+        const userPoint = turf.point([userLocation.longitude, userLocation.latitude]);
+        let matched = false;
+
+        for (const target of targetBoundary) {
+            const targetPoint = turf.point([target.longitude, target.latitude]);
+            const distance = turf.distance(userPoint, targetPoint, { units: 'meters' });
+            if (distance <= 20) {
+                matched = true;
+                break;
+            }
+        }
+
+        if (matched) {
+            Alert.alert('Succès', 'Position vérifiée ! Vous êtes à un coin valide.');
+            setCoordinates(targetBoundary);
+            const computedArea = calculateArea(targetBoundary);
+            saveMeasurement(true, targetBoundary, computedArea);
+        } else {
+            Alert.alert('Vérification échouée', 'Vous n’êtes pas assez proche d’un coin de la limite désignée.');
+        }
+    };
+
+    const saveMeasurement = async (
+        instant = false,
+        overrideCoords?: Coordinate[],
+        overrideArea?: number | null,
+    ) => {
+        const coordsToSave = overrideCoords ?? coordinates;
+        const areaToSave = overrideArea ?? currentArea;
+
+        if (!instant && (areaToSave === null || coordsToSave.length === 0)) return;
+        if (coordsToSave.length === 0) return;
 
         setSaving(true);
         try {
             const measurementData = {
                 measuredAt: new Date().toISOString(),
-                areaHectares: currentArea,
-                coordinates: coordinates,
+                areaHectares: areaToSave,
+                coordinates: coordsToSave,
                 type: mode === 'hybrid' ? 'hybrid-verification' : 'walk-verification',
                 verifiedBy: auth().currentUser?.displayName || auth().currentUser?.uid || 'inconnu',
                 devicePlatform: 'mobile',
                 timestamp: Date.now(),
-                notes: `${currentArea?.toFixed(4)} ha vérifiés (mode ${mode})`
+                notes: `${areaToSave?.toFixed(4)} ha vérifiés (mode ${mode})`
             };
 
             if (taskId) {
                 // Construct GeoJSON Polygon
-                const turfCoords = coordinates.map(c => [c.longitude, c.latitude]);
+                const turfCoords = coordsToSave.map(c => [c.longitude, c.latitude]);
                 // Close ring
                 if (turfCoords.length > 0 && (turfCoords[0][0] !== turfCoords[turfCoords.length - 1][0] || turfCoords[0][1] !== turfCoords[turfCoords.length - 1][1])) {
                     turfCoords.push([...turfCoords[0]]);
                 }
 
                 await firestore().collection('tasks').doc(taskId as string).update({
-                    // 1. Evidence Array (Legacy/List)
+                    // 1. Evidence Array
                     evidence: firestore.FieldValue.arrayUnion({
                         gpsLocation: {
-                            latitude: coordinates[0].latitude,
-                            longitude: coordinates[0].longitude
+                            latitude: coordsToSave[0].latitude,
+                            longitude: coordsToSave[0].longitude
                         },
                         timestamp: Date.now(),
                         notes: measurementData.notes,
                     }),
-                    // 2. Truth Gap Data (For Web Dashboard)
+                    // 2. Reality Boundary & GeoJSON (For Web Dashboard Truth Gap)
+                    realityBoundary: coordsToSave,
                     geojson: {
                         type: 'Feature',
                         geometry: {
@@ -212,25 +221,25 @@ export default function WalkToMeasureScreen() {
                             coordinates: [turfCoords]
                         },
                         properties: {
-                            areaHa: currentArea,
+                            areaHa: areaToSave,
                             verifiedAt: new Date().toISOString()
                         }
                     }
                 });
 
-                const mRef = await firestore().collection('farm_measurements').add({
+                await firestore().collection('farm_measurements').add({
                     ...measurementData,
                     taskId: taskId
                 });
 
-                if (!instant) Alert.alert('Enregistré', `Surface vérifiée : ${currentArea?.toFixed(4)} ha`);
+                if (!instant) Alert.alert('Enregistré', `Surface vérifiée : ${areaToSave?.toFixed(4)} ha`);
                 router.back();
             } else {
                 await firestore().collection('farm_measurements').add({
                     ...measurementData,
                     measuredAt: firestore.FieldValue.serverTimestamp()
                 });
-                if (!instant) Alert.alert('Succès', `Mesure enregistrée : ${currentArea?.toFixed(4)} ha`);
+                if (!instant) Alert.alert('Succès', `Mesure enregistrée : ${areaToSave?.toFixed(4)} ha`);
                 setCoordinates([]);
                 setCurrentArea(null);
             }

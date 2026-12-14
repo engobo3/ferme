@@ -17,7 +17,8 @@ export type PriceFlag =
     | 'quantity-anomaly'
     | 'duplicate-purchase'
     | 'supplier-not-approved'
-    | 'category-mismatch';
+    | 'category-mismatch'
+    | 'currency-mismatch';
 
 /**
  * Validate a material price submission against regional benchmarks.
@@ -25,12 +26,15 @@ export type PriceFlag =
 export function validatePrice(
     submittedPrice: number,
     benchmark: PriceBenchmark,
-    options?: { maxVariancePercent?: number }
+    options?: { maxVariancePercent?: number; currency?: string }
 ): PriceValidationResult {
     const maxVariance = options?.maxVariancePercent ?? MAX_PRICE_VARIANCE_PERCENT;
     const variancePercent = ((submittedPrice - benchmark.avgPrice) / benchmark.avgPrice) * 100;
     const flags: PriceFlag[] = [];
 
+    if (options?.currency && benchmark.currency && options.currency !== benchmark.currency) {
+        flags.push('currency-mismatch');
+    }
     if (variancePercent > maxVariance) {
         flags.push('price-above-threshold');
     }
@@ -47,7 +51,10 @@ export function validatePrice(
     let recommendation: 'approve' | 'review' | 'reject';
     if (uniqueFlags.length === 0) {
         recommendation = 'approve';
-    } else if (uniqueFlags.includes('price-above-threshold') && variancePercent > maxVariance * 1.5) {
+    } else if (
+        uniqueFlags.includes('currency-mismatch') ||
+        (uniqueFlags.includes('price-above-threshold') && variancePercent > maxVariance * 1.5)
+    ) {
         recommendation = 'reject';
     } else {
         recommendation = 'review';

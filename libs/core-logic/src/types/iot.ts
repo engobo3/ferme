@@ -13,7 +13,7 @@ export interface SensorAlert {
     id: string;
     farmId: string;
     deviceId: string;
-    alertType: 'high-temp' | 'low-temp' | 'high-humidity' | 'low-humidity' | 'device-offline' | 'battery-low';
+    alertType: 'high-temp' | 'low-temp' | 'high-humidity' | 'low-humidity' | 'device-offline' | 'battery-low' | 'theft-risk';
     severity: 'info' | 'warning' | 'critical';
     value: number;
     threshold: number;

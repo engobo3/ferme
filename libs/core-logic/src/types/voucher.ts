@@ -26,12 +26,28 @@ export interface Voucher {
 
 export interface VoucherRedemption {
     id: string;
-    voucherId: string;
+    voucherId?: string;
     supplierId: string;
     supplierName: string;
     amount: number;
-    items: { name: string; quantity: number; unitPrice: number }[];
+    items: Array<string | { name: string; quantity: number; unitPrice: number }>;
     timestamp: number;
     receiptPhotoUrl?: string;
     gpsLocation?: { latitude: number; longitude: number };
+}
+
+export interface VoucherRequest {
+    id: string;
+    farmId: string;
+    requestedBy: string;
+    amount: number;
+    currency: string;
+    purposeCategory: SupplierCategory;
+    description: string;
+    supplierId?: string | null;
+    status: 'pending_approval' | 'approved' | 'rejected';
+    voucherId?: string;
+    createdAt: number;
+    reviewedBy?: string;
+    reviewedAt?: number;
 }

@@ -82,18 +82,23 @@ export const validateVoucher = functions.https.onCall(async (data, context) => {
         const newAmountRedeemed = (voucher.amountRedeemed || 0) + amount;
         const newStatus = newAmountRedeemed >= voucher.amount ? 'fully-redeemed' : 'partially-redeemed';
 
+        const redemptionRecord = {
+            id: redemptionId,
+            voucherId,
+            supplierId,
+            supplierName: supplier.businessName || supplier.displayName,
+            amount,
+            items: items || [],
+            timestamp: Date.now(),
+        };
+
         transaction.update(voucherRef, {
             amountRedeemed: newAmountRedeemed,
             status: newStatus,
-            redemptions: admin.firestore.FieldValue.arrayUnion({
-                id: redemptionId,
-                supplierId,
-                supplierName: supplier.businessName || supplier.displayName,
-                amount,
-                items: items || [],
-                timestamp: Date.now(),
-            }),
+            redemptions: admin.firestore.FieldValue.arrayUnion(redemptionRecord),
         });
+
+        transaction.set(db.collection("voucher_redemptions").doc(redemptionId), redemptionRecord);
 
         // Log transaction — track against the funder who issued the voucher
         // as a withdrawal from their investment pool
@@ -107,7 +112,7 @@ export const validateVoucher = functions.https.onCall(async (data, context) => {
             description: `Voucher redeemed by ${supplier.businessName || supplierId} for: ${(items || []).join(', ') || 'supplies'}`,
             status: 'completed',
             supplierId,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            createdAt: Date.now(),
         });
 
         return {

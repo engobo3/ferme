@@ -48,6 +48,53 @@ export function isPointInPolygon(point: Coordinate, polygon: Coordinate[]): bool
 }
 
 /**
+ * Shortest distance in meters from a point to a line segment [a, b].
+ */
+export function pointToSegmentDistanceMeters(p: Coordinate, a: Coordinate, b: Coordinate): number {
+    const avgLat = (p.latitude + a.latitude + b.latitude) / 3;
+    const latMeters = 111_320;
+    const lonMeters = 111_320 * Math.cos(toRadians(avgLat));
+
+    const px = p.longitude * lonMeters;
+    const py = p.latitude * latMeters;
+    const ax = a.longitude * lonMeters;
+    const ay = a.latitude * latMeters;
+    const bx = b.longitude * lonMeters;
+    const by = b.latitude * latMeters;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+
+    if (lenSq === 0) {
+        return haversineDistance(p, a);
+    }
+
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    const projX = ax + t * dx;
+    const projY = ay + t * dy;
+
+    return Math.hypot(px - projX, py - projY);
+}
+
+/**
+ * Shortest distance in meters from a point to any edge of a polygon.
+ */
+export function pointToPolygonDistance(point: Coordinate, polygon: Coordinate[]): number {
+    if (polygon.length === 0) return Infinity;
+    if (polygon.length === 1) return haversineDistance(point, polygon[0]);
+
+    let nearest = Infinity;
+    for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[i];
+        const b = polygon[(i + 1) % polygon.length];
+        const dist = pointToSegmentDistanceMeters(point, a, b);
+        if (dist < nearest) nearest = dist;
+    }
+    return nearest;
+}
+
+/**
  * Check if a worker is within the farm boundary with a tolerance buffer.
  */
 export function isWorkerOnSite(
@@ -55,13 +102,12 @@ export function isWorkerOnSite(
     farmBoundary: Coordinate[],
     bufferMeters: number = 50
 ): { onSite: boolean; nearestBoundaryDistance: number } {
-    const onSite = isPointInPolygon(workerLocation, farmBoundary);
-
-    let nearest = Infinity;
-    for (const bp of farmBoundary) {
-        const dist = haversineDistance(workerLocation, bp);
-        if (dist < nearest) nearest = dist;
+    if (!farmBoundary || farmBoundary.length < 3) {
+        return { onSite: false, nearestBoundaryDistance: Infinity };
     }
+
+    const onSite = isPointInPolygon(workerLocation, farmBoundary);
+    const nearest = pointToPolygonDistance(workerLocation, farmBoundary);
 
     if (!onSite && nearest <= bufferMeters) {
         return { onSite: true, nearestBoundaryDistance: nearest };

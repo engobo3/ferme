@@ -1,7 +1,11 @@
 import type { Task } from '@diaspora-trust/core-logic';
 
 export interface EvidenceItem {
-    photoUrl: string;
+    photoUrl?: string;
+    videoUrl?: string;
+    url?: string;
+    type?: string;
+    witnessName?: string;
     gpsLocation?: { latitude: number; longitude: number };
     timestamp: number;
     notes?: string;
@@ -10,24 +14,29 @@ export interface EvidenceItem {
 }
 
 /**
- * Transform raw task evidence into display-ready items.
+ * Transform raw task evidence into display-ready items without mutating the source array.
  */
 export function getEvidenceItems(task: Task): EvidenceItem[] {
     if (!task.evidence || task.evidence.length === 0) return [];
 
-    return task.evidence
+    return [...task.evidence]
         .sort((a, b) => b.timestamp - a.timestamp)
-        .map(e => ({
-            ...e,
-            formattedDate: new Intl.DateTimeFormat('fr-FR', {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-            }).format(new Date(e.timestamp)),
-            hasGps: !!e.gpsLocation,
-        }));
+        .map(e => {
+            const isVideo = Boolean(e.videoUrl || e.type === 'video_witness' || (e.url && e.url.includes('video')));
+            return {
+                ...e,
+                photoUrl: e.photoUrl || (!isVideo ? e.url : undefined),
+                videoUrl: e.videoUrl || (isVideo ? e.url : undefined),
+                formattedDate: new Intl.DateTimeFormat('fr-FR', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                }).format(new Date(e.timestamp)),
+                hasGps: !!e.gpsLocation,
+            };
+        });
 }
 
 /**

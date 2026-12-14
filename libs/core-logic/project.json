@@ -4,7 +4,7 @@
   "projectType": "library",
   "targets": {
     "build": { "command": "cd libs/core-logic && npx tsc --project tsconfig.json" },
-    "test": { "command": "cd libs/core-logic && npx vitest run" },
-    "lint": { "command": "cd libs/core-logic && npx eslint src/" }
+    "test": { "command": "cd libs/core-logic && node --import tsx --test src/__tests__/core-logic.test.ts" },
+    "lint": { "command": "cd libs/core-logic && npx tsc --noEmit --project tsconfig.json" }
   }
 }

@@ -47,7 +47,11 @@ export default function Sidebar({ activeTab, setActiveTab }: SidebarProps) {
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3 pl-2">{ta('side.myPortfolio')}</p>
                 <div className="space-y-2">
                     {/* Project A: Farm (Active) */}
-                    <button className="w-full flex items-center gap-3 p-3 bg-slate-800 rounded-xl border-l-4 border-primary-bright shadow-md">
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('overview')}
+                        className="w-full flex items-center gap-3 p-3 bg-slate-800 rounded-xl border-l-4 border-primary-bright shadow-md hover:bg-slate-800/80 transition-colors"
+                    >
                         <span className="text-lg">🚜</span>
                         <div className="text-left">
                             <p className="text-sm font-bold text-white">{ta('side.kikwitFarm')}</p>
@@ -56,7 +60,11 @@ export default function Sidebar({ activeTab, setActiveTab }: SidebarProps) {
                     </button>
 
                     {/* Project B: Construction (Cross-Sell Hook) */}
-                    <button className="w-full flex items-center gap-3 p-3 hover:bg-slate-800/50 rounded-xl border border-dashed border-slate-700 hover:border-construction-strong opacity-60 hover:opacity-100 transition-all">
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('construction')}
+                        className="w-full flex items-center gap-3 p-3 hover:bg-slate-800/50 rounded-xl border border-dashed border-slate-700 hover:border-construction-strong opacity-60 hover:opacity-100 transition-all"
+                    >
                         <span className="text-lg">🏗️</span>
                         <div className="text-left">
                             <p className="text-sm font-bold text-slate-300">{ta('side.newConstruction')}</p>

@@ -20,5 +20,6 @@
   "include": [
     "src",
     "../../libs/core-logic/src/**/*.ts"
-  ]
+  ],
+  "exclude": ["node_modules", "../../libs/core-logic/src/__tests__/**"]
 }

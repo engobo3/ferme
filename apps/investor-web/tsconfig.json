@@ -33,5 +33,5 @@
     "../../libs/shared-ui/src/**/*.ts",
     "../../libs/shared-ui/src/**/*.tsx"
   ],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "../../libs/core-logic/src/__tests__/**"]
 }

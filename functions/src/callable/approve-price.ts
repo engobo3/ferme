@@ -48,12 +48,14 @@ export const approveSupplierPrice = functions.https.onCall(async (data, context)
     });
 
     // If approved → dynamically adjust the regional benchmark
+    const resolvedCurrency = priceData.currency || (priceData.region === 'cotonou' ? 'XOF' : 'CDF');
     if (action === 'approved') {
         await updateBenchmarkWithNewPrice(
             db,
             priceData.category,
-            priceData.region,
-            priceData.unitPrice
+            priceData.region || 'kinshasa',
+            resolvedCurrency,
+            Number(priceData.unitPrice)
         );
     }
 
@@ -65,6 +67,7 @@ export const approveSupplierPrice = functions.https.onCall(async (data, context)
         reviewedBy: userId,
         category: priceData.category,
         unitPrice: priceData.unitPrice,
+        currency: resolvedCurrency,
         timestamp: admin.firestore.FieldValue.serverTimestamp(),
     });
 
@@ -85,11 +88,13 @@ async function updateBenchmarkWithNewPrice(
     db: admin.firestore.Firestore,
     category: string,
     region: string,
+    currency: string,
     newPrice: number
 ): Promise<void> {
     const benchmarkSnap = await db.collection("price_benchmarks")
         .where("materialCategory", "==", category)
         .where("region", "==", region)
+        .where("currency", "==", currency)
         .limit(1)
         .get();
 
@@ -101,9 +106,9 @@ async function updateBenchmarkWithNewPrice(
             avgPrice: newPrice,
             minPrice: newPrice,
             maxPrice: newPrice,
-            currency: 'CDF',
+            currency,
             sampleSize: 1,
-            lastUpdated: admin.firestore.FieldValue.serverTimestamp(),
+            lastUpdated: Date.now(),
         });
         return;
     }
@@ -123,7 +128,8 @@ async function updateBenchmarkWithNewPrice(
         avgPrice: newAvg,
         minPrice: newMin,
         maxPrice: newMax,
+        currency,
         sampleSize: sampleSize + 1,
-        lastUpdated: admin.firestore.FieldValue.serverTimestamp(),
+        lastUpdated: Date.now(),
     });
 }

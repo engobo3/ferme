@@ -53,7 +53,7 @@ service cloud.firestore {
       // Creation: Only Admin/Funder
       allow create: if hasRole('admin') || hasRole('funder');
 
-      // Update: STRICT State Machine
+      // Update: STRICT State Machine + Evidence Upload
       allow update: if 
         // 1. Admin/Funder Authority (Can do anything, e.g. move to Completed/Rejected)
         (hasRole('admin') || hasRole('funder')) 
@@ -62,18 +62,21 @@ service cloud.firestore {
         (
           isAssignedToTask(resource.data) &&
           
-          // IMMUTABILITY: Cannot change Financials or Due Date
+          // IMMUTABILITY: Cannot change Financials, Assignment, or Due Date
           request.resource.data.payoutAmount == resource.data.payoutAmount &&
           request.resource.data.isPaid == resource.data.isPaid &&
           request.resource.data.dueDate == resource.data.dueDate &&
+          request.resource.data.assignedTo == resource.data.assignedTo &&
+          request.resource.data.farmId == resource.data.farmId &&
 
           // STATE MACHINE:
-          // A. Moving from 'pending' -> 'in_review'
-          //    - Must upload evidence (photoUrl is mandatory if evidence exists)
-          //    - Cannot move to 'completed' directly
+          // A. Moving from 'pending' or 'rejected' -> 'in_review'
+          // B. Uploading evidence / GPS measurements while task is 'pending', 'rejected', or 'in_review'
           (
             (resource.data.status == 'pending' && request.resource.data.status == 'in_review') ||
-            (resource.data.status == 'rejected' && request.resource.data.status == 'in_review')
+            (resource.data.status == 'rejected' && request.resource.data.status == 'in_review') ||
+            (resource.data.status == request.resource.data.status &&
+              (resource.data.status == 'pending' || resource.data.status == 'rejected' || resource.data.status == 'in_review'))
           )
         );
     }
@@ -165,7 +168,23 @@ service cloud.firestore {
     match /poultry_batches/{batchId} {
       allow read: if isAuthenticated();
       allow create: if hasRole('admin') || hasRole('funder');
-      allow update: if isAuthenticated();
+      allow update: if hasRole('admin') || hasRole('funder') || hasRole('operator');
+      allow delete: if hasRole('admin');
+    }
+
+    // --- Pigs ---
+    match /pigs/{pigId} {
+      allow read: if isAuthenticated();
+      allow create: if hasRole('admin') || hasRole('funder');
+      allow update: if hasRole('admin') || hasRole('funder') || hasRole('operator');
+      allow delete: if hasRole('admin');
+    }
+
+    // --- Challenge Checks ---
+    match /challenge_checks/{checkId} {
+      allow read: if isAuthenticated();
+      allow create: if hasRole('admin') || hasRole('funder');
+      allow update: if hasRole('admin') || hasRole('funder') || (isAuthenticated() && resource.data.assignedTo == request.auth.uid);
       allow delete: if hasRole('admin');
     }
 
@@ -192,8 +211,10 @@ service cloud.firestore {
     // --- Materials (chain of custody) ---
     match /materials/{materialId} {
       allow read: if isAuthenticated();
-      // Materials are managed via Cloud Functions
-      allow write: if false;
+      // Admins and funders can register initial materials for a project;
+      // chain-of-custody tracking updates go through logMaterialEvent Cloud Function.
+      allow create: if hasRole('admin') || hasRole('funder');
+      allow update, delete: if false;
     }
   }
 }

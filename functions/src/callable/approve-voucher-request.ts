@@ -1,0 +1,143 @@
+import * as functions from "firebase-functions";
+import * as admin from "firebase-admin";
+
+/**
+ * approveVoucherRequest
+ *
+ * Callable function for Funders/Admins to approve or reject an operator's
+ * restricted voucher request. When approved, atomically reserves funds from
+ * the funder's balance and mints an active Voucher document.
+ */
+export const approveVoucherRequest = functions.https.onCall(async (data, context) => {
+    if (!context.auth) {
+        throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const { requestId, action } = data;
+    if (!requestId || !["approved", "rejected"].includes(action)) {
+        throw new functions.https.HttpsError(
+            "invalid-argument",
+            "requestId and action ('approved' | 'rejected') are required."
+        );
+    }
+
+    const userId = context.auth.uid;
+    const db = admin.firestore();
+
+    return db.runTransaction(async (transaction) => {
+        const userRef = db.collection("users").doc(userId);
+        const requestRef = db.collection("voucher_requests").doc(requestId);
+
+        const [userDoc, requestDoc] = await Promise.all([
+            transaction.get(userRef),
+            transaction.get(requestRef),
+        ]);
+
+        if (!userDoc.exists) {
+            throw new functions.https.HttpsError("not-found", "User profile not found.");
+        }
+        const userData = userDoc.data()!;
+        if (userData.role !== "funder" && userData.role !== "admin") {
+            throw new functions.https.HttpsError(
+                "permission-denied",
+                "Only funders and admins can review voucher requests."
+            );
+        }
+
+        if (!requestDoc.exists) {
+            throw new functions.https.HttpsError("not-found", "Voucher request not found.");
+        }
+        const reqData = requestDoc.data()!;
+        if (reqData.status !== "pending_approval") {
+            throw new functions.https.HttpsError(
+                "failed-precondition",
+                `Voucher request is already ${reqData.status}.`
+            );
+        }
+
+        const now = Date.now();
+
+        if (action === "rejected") {
+            transaction.update(requestRef, {
+                status: "rejected",
+                reviewedBy: userId,
+                reviewedAt: now,
+            });
+            return {
+                success: true,
+                status: "rejected",
+                message: "Demande de bon refusée.",
+            };
+        }
+
+        const amount = Number(reqData.amount) || 0;
+        if (amount <= 0) {
+            throw new functions.https.HttpsError("invalid-argument", "Invalid voucher amount.");
+        }
+
+        const currentBalance = Number(userData.availableBalance) || 0;
+        if (currentBalance < amount) {
+            throw new functions.https.HttpsError(
+                "resource-exhausted",
+                "Solde disponible insuffisant pour émettre ce bon."
+            );
+        }
+
+        // Generate a human-readable voucher code (e.g., BON-7F3K9A)
+        const suffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+        const voucherId = `BON-${suffix}`;
+        const voucherRef = db.collection("vouchers").doc(voucherId);
+        const currency = reqData.currency || (userData.region === "cotonou" ? "XOF" : "CDF");
+
+        const voucherPayload = {
+            id: voucherId,
+            farmId: reqData.farmId || "ferme-kikwit",
+            issuedTo: reqData.requestedBy,
+            issuedBy: userId,
+            amount,
+            currency,
+            purpose: reqData.description || "Achat de fournitures",
+            restrictedTo: reqData.purposeCategory ? [reqData.purposeCategory] : [],
+            restrictedSupplierIds: reqData.supplierId ? [reqData.supplierId] : [],
+            status: "active",
+            amountRedeemed: 0,
+            redemptions: [],
+            expiresAt: now + 30 * 24 * 60 * 60 * 1000, // 30 days validity
+            createdAt: now,
+        };
+
+        transaction.set(voucherRef, voucherPayload);
+
+        transaction.update(userRef, {
+            availableBalance: currentBalance - amount,
+            totalInvested: (Number(userData.totalInvested) || 0) + amount,
+            updatedAt: now,
+        });
+
+        transaction.update(requestRef, {
+            status: "approved",
+            voucherId,
+            reviewedBy: userId,
+            reviewedAt: now,
+        });
+
+        const auditRef = db.collection("audit_logs").doc();
+        transaction.set(auditRef, {
+            action: "voucher_issued",
+            targetDocId: voucherId,
+            requestId,
+            issuedBy: userId,
+            issuedTo: reqData.requestedBy,
+            amount,
+            currency,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        return {
+            success: true,
+            status: "approved",
+            voucherId,
+            message: `Bon ${voucherId} émis avec succès.`,
+        };
+    });
+});

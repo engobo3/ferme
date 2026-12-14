@@ -3,11 +3,11 @@
  */
 
 /**
- * Get the current week number of a poultry batch (capped at 6).
+ * Get the current week number of a poultry batch (1 to 6).
  */
 export function getBatchWeek(startDate: number): number {
-    const daysSinceStart = Math.floor((Date.now() - startDate) / (1000 * 60 * 60 * 24));
-    return Math.min(Math.ceil(daysSinceStart / 7), 6);
+    const daysSinceStart = Math.max(0, Math.floor((Date.now() - startDate) / (1000 * 60 * 60 * 24)));
+    return Math.max(1, Math.min(Math.ceil((daysSinceStart + 1) / 7), 6));
 }
 
 /**

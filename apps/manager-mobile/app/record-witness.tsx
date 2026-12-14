@@ -1,17 +1,16 @@
 // mobile/app/record-witness.tsx
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Alert, TextInput, ActivityIndicator, Dimensions } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, TextInput } from 'react-native';
 import { Camera, useCameraDevice, useCameraPermission, useMicrophonePermission, VideoFile } from 'react-native-vision-camera';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import firestore from '@react-native-firebase/firestore';
+import auth from '@react-native-firebase/auth';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { mediaQueue } from '../services/MediaQueueService';
 
-const { width } = Dimensions.get('window');
-
 export default function RecordWitnessScreen() {
-    const { taskId } = useLocalSearchParams();
+    const { taskId: routeTaskId } = useLocalSearchParams<{ taskId?: string }>();
     const router = useRouter();
     const cameraRef = useRef<Camera>(null);
     const device = useCameraDevice('back');
@@ -20,15 +19,34 @@ export default function RecordWitnessScreen() {
     const { hasPermission: hasCamPermission, requestPermission: reqCam } = useCameraPermission();
     const { hasPermission: hasMicPermission, requestPermission: reqMic } = useMicrophonePermission();
 
+    const [resolvedTaskId, setResolvedTaskId] = useState<string | undefined>(routeTaskId);
     const [isRecording, setIsRecording] = useState(false);
     const [videoFile, setVideoFile] = useState<VideoFile | null>(null);
     const [witnessName, setWitnessName] = useState('');
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
+        if (routeTaskId) {
+            setResolvedTaskId(routeTaskId);
+            return;
+        }
+        const uid = auth().currentUser?.uid;
+        const q = uid
+            ? firestore().collection('tasks').where('assignedTo', '==', uid).where('status', '==', 'pending').limit(1)
+            : firestore().collection('tasks').where('status', '==', 'pending').limit(1);
+        q.get()
+            .then(snap => {
+                if (!snap.empty) {
+                    setResolvedTaskId(snap.docs[0].id);
+                }
+            })
+            .catch(() => {});
+    }, [routeTaskId]);
+
+    useEffect(() => {
         if (!hasCamPermission) reqCam();
         if (!hasMicPermission) reqMic();
-    }, [hasCamPermission, hasMicPermission]);
+    }, [hasCamPermission, hasMicPermission, reqCam, reqMic]);
 
     const startRecording = async () => {
         if (!cameraRef.current) return;
@@ -51,8 +69,12 @@ export default function RecordWitnessScreen() {
     };
 
     const saveEvidence = async () => {
-        if (!videoFile || !taskId || !witnessName) {
+        if (!videoFile || !witnessName.trim()) {
             Alert.alert('Informations manquantes', 'Veuillez enregistrer une vidéo et saisir le nom du témoin.');
+            return;
+        }
+        if (!resolvedTaskId) {
+            Alert.alert('Aucune tâche active', 'Sélectionnez d’abord une tâche en attente depuis l’accueil.');
             return;
         }
 
@@ -61,15 +83,15 @@ export default function RecordWitnessScreen() {
             // OUTBOX PATTERN: Add to Offline Queue
             await mediaQueue.addJob({
                 localPath: videoFile.path,
-                storagePath: `evidence/${taskId}/${Date.now()}.mp4`,
+                storagePath: `evidence/${resolvedTaskId}/${Date.now()}.mp4`,
                 firestoreCollection: 'tasks',
-                firestoreId: taskId as string,
+                firestoreId: resolvedTaskId,
                 fieldName: 'evidence',
                 metadata: {
-                    witnessName: witnessName,
+                    witnessName: witnessName.trim(),
                     witnessRole: 'Chef du village / Autorité',
                     type: 'video_witness',
-                    notes: `Témoin : ${witnessName}`
+                    notes: `Témoin : ${witnessName.trim()}`
                 }
             });
 

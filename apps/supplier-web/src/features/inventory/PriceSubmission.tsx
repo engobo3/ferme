@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { formatMoney } from '@diaspora-trust/core-logic';
-import type { MaterialCategory, RegionId } from '@diaspora-trust/core-logic';
+import type { CurrencyCode, MaterialCategory, RegionId, SupplierPriceSubmission } from '@diaspora-trust/core-logic';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { functions } from '../../lib/firebase';
+import { auth, db, functions } from '../../lib/firebase';
 import { useRegion } from '../../lib/region';
 
 const CATEGORIES: { value: MaterialCategory; label: string }[] = [
@@ -39,16 +40,62 @@ interface SubmitPriceResult {
     warnings: string[];
 }
 
+const SUBMISSION_STATUS_LABELS: Record<string, { label: string; style: string }> = {
+    recorded: { label: 'Enregistré', style: 'bg-surface-muted text-slate-700' },
+    approved: { label: 'Approuvé', style: 'bg-success-soft text-success' },
+    flagged: { label: 'Signalé (>30 %)', style: 'bg-danger-soft text-danger' },
+    flagged_low: { label: 'Bas (< -20 %)', style: 'bg-warning-soft text-warning' },
+    rejected: { label: 'Rejeté', style: 'bg-danger-soft text-danger' },
+};
+
 export function PriceSubmission() {
     const { region } = useRegion();
     const [entries, setEntries] = useState<PriceEntry[]>([]);
     const [category, setCategory] = useState<MaterialCategory>('cement');
     const [name, setName] = useState('');
     const [price, setPrice] = useState('');
-    const [unit, setUnit] = useState('pièce');
+    const [unit, setUnit] = useState('sac');
     const [submitting, setSubmitting] = useState(false);
     const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
     const [warnings, setWarnings] = useState<string[]>([]);
+    const [history, setHistory] = useState<SupplierPriceSubmission[]>([]);
+
+    useEffect(() => {
+        const uid = auth.currentUser?.uid;
+        if (!uid) return;
+
+        const q = query(collection(db, 'supplier_prices'), where('supplierId', '==', uid));
+        const unsub = onSnapshot(
+            q,
+            (snap) => {
+                const items: SupplierPriceSubmission[] = snap.docs.map(d => {
+                    const data = d.data();
+                    const rawTs = data.submittedAt;
+                    const submittedAt = typeof rawTs === 'number' ? rawTs : rawTs?.toMillis?.() ?? Date.now();
+                    return {
+                        id: d.id,
+                        supplierId: data.supplierId,
+                        supplierName: data.supplierName,
+                        category: data.category,
+                        name: data.name,
+                        unitPrice: Number(data.unitPrice) || 0,
+                        unit: data.unit || 'unité',
+                        region: data.region || region.id,
+                        currency: data.currency || region.currency,
+                        variancePercent: data.variancePercent ?? undefined,
+                        status: data.status || 'recorded',
+                        submittedAt,
+                    };
+                });
+                items.sort((a, b) => b.submittedAt - a.submittedAt);
+                setHistory(items);
+            },
+            (err) => {
+                console.warn('Unable to load supplier price history:', err);
+            }
+        );
+        return () => unsub();
+    }, [region.id, region.currency]);
 
     const addEntry = () => {
         const parsed = parseFloat(price);
@@ -74,9 +121,6 @@ export function PriceSubmission() {
                 SubmitPriceResult
             >(functions, 'submitSupplierPrice');
 
-            // Chaque entrée porte la devise du marché sélectionné (CDF à Kinshasa,
-            // XOF à Cotonou). NOTE : le backend submitSupplierPrice ne stocke pas
-            // encore ce champ — il est envoyé pour compatibilité future.
             const result = await submitFn({
                 entries: entries.map(e => ({ ...e, currency: region.currency })),
                 region: region.id,
@@ -237,6 +281,45 @@ export function PriceSubmission() {
                     >
                         {submitting ? 'Soumission en cours…' : `Soumettre ${entries.length} prix en ${region.currency}`}
                     </button>
+                </div>
+            )}
+
+            {history.length > 0 && (
+                <div className="bg-surface rounded-xl p-6 shadow-sm border border-line">
+                    <h3 className="font-semibold text-slate-900 mb-3">
+                        Historique de vos soumissions ({history.length})
+                    </h3>
+                    <div className="divide-y divide-line">
+                        {history.map(item => {
+                            const badge = SUBMISSION_STATUS_LABELS[item.status] ?? SUBMISSION_STATUS_LABELS.recorded;
+                            const curr = (item.currency === 'XOF' || item.currency === 'USD' ? item.currency : 'CDF') as CurrencyCode;
+                            return (
+                                <div key={item.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <p className="font-medium text-slate-900">
+                                            {item.name} <span className="text-xs text-slate-500">({item.unit})</span>
+                                        </p>
+                                        <p className="text-xs text-slate-500">
+                                            {new Date(item.submittedAt).toLocaleDateString('fr-FR')}
+                                            {item.variancePercent !== undefined && item.variancePercent !== null && (
+                                                <span className="ml-2">
+                                                    · Écart marché : {item.variancePercent > 0 ? `+${item.variancePercent.toFixed(1)}` : item.variancePercent.toFixed(1)} %
+                                                </span>
+                                            )}
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <span className="font-semibold text-slate-900">
+                                            {formatMoney(item.unitPrice, curr)}
+                                        </span>
+                                        <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${badge.style}`}>
+                                            {badge.label}
+                                        </span>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>
             )}
         </div>

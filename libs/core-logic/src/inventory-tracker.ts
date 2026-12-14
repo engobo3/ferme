@@ -75,21 +75,39 @@ export function summarizeProjectMaterials(materials: Material[]): {
     };
 }
 
+const POULTRY_MARKET_RATES: Record<'CDF' | 'XOF', { pricePerKg: number; feedCostPerKg: number }> = {
+    CDF: { pricePerKg: 14_000, feedCostPerKg: 2_200 },
+    XOF: { pricePerKg: 1_500, feedCostPerKg: 350 },
+};
+
 /**
  * Generate a poultry batch report with financial projections.
+ * Supports both launch currencies (CDF for Kinshasa, XOF for Cotonou).
  */
-export function generateBatchReport(batch: PoultryBatch): {
+export function generateBatchReport(
+    batch: PoultryBatch,
+    currencyOverride?: 'CDF' | 'XOF',
+): {
     batchId: string;
     daysActive: number;
     currentCount: number;
     mortalityRate: string;
     totalFeedKg: number;
     fcr: string;
+    currency: 'CDF' | 'XOF';
+    estimatedRevenue: number;
     estimatedRevenueXOF: number;
     profitMargin: string;
 } {
-    const daysActive = Math.floor((Date.now() - batch.startDate) / (1000 * 60 * 60 * 24));
-    const mortalityRate = ((batch.mortalityCount / batch.initialCount) * 100).toFixed(1);
+    const currency: 'CDF' | 'XOF' =
+        currencyOverride ??
+        (batch.currency === 'XOF' || batch.region === 'cotonou' ? 'XOF' : 'CDF');
+    const rates = POULTRY_MARKET_RATES[currency];
+
+    const daysActive = Math.max(0, Math.floor((Date.now() - batch.startDate) / (1000 * 60 * 60 * 24)));
+    const mortalityRate = batch.initialCount > 0
+        ? ((batch.mortalityCount / batch.initialCount) * 100).toFixed(1)
+        : '0.0';
 
     const lastRecord = batch.weeklyRecords.length > 0
         ? batch.weeklyRecords[batch.weeklyRecords.length - 1]
@@ -101,15 +119,14 @@ export function generateBatchReport(batch: PoultryBatch): {
         ? (batch.feedTotalKg / totalWeightGainKg).toFixed(2)
         : 'N/A';
 
-    const PRICE_PER_KG_XOF = 1500;
     const totalWeightKg = lastRecord ? (lastRecord.avgWeightGrams / 1000) * batch.currentCount : 0;
-    const estimatedRevenueXOF = totalWeightKg * PRICE_PER_KG_XOF;
+    const estimatedRevenue = totalWeightKg * rates.pricePerKg;
+    const estimatedRevenueXOF = totalWeightKg * POULTRY_MARKET_RATES.XOF.pricePerKg;
 
-    const FEED_COST_PER_KG_XOF = 350;
-    const totalCost = batch.feedTotalKg * FEED_COST_PER_KG_XOF;
-    const profit = estimatedRevenueXOF - totalCost;
-    const profitMargin = estimatedRevenueXOF > 0
-        ? ((profit / estimatedRevenueXOF) * 100).toFixed(1)
+    const totalCost = batch.feedTotalKg * rates.feedCostPerKg;
+    const profit = estimatedRevenue - totalCost;
+    const profitMargin = estimatedRevenue > 0
+        ? ((profit / estimatedRevenue) * 100).toFixed(1)
         : '0';
 
     return {
@@ -119,6 +136,8 @@ export function generateBatchReport(batch: PoultryBatch): {
         mortalityRate: mortalityRate + '%',
         totalFeedKg: batch.feedTotalKg,
         fcr,
+        currency,
+        estimatedRevenue,
         estimatedRevenueXOF,
         profitMargin: profitMargin + '%',
     };

@@ -1,7 +1,11 @@
+import path from "path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'export',
+  turbopack: {
+    root: path.resolve(__dirname, '../..'),
+  },
   transpilePackages: [
     '@diaspora-trust/core-logic',
     '@diaspora-trust/shared-ui',
@@ -11,3 +15,4 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+

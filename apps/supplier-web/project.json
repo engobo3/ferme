@@ -5,6 +5,6 @@
   "targets": {
     "dev": { "command": "cd apps/supplier-web && npx vite" },
     "build": { "command": "cd apps/supplier-web && npx vite build" },
-    "lint": { "command": "cd apps/supplier-web && npx eslint ." }
+    "lint": { "command": "cd apps/supplier-web && npx tsc --noEmit" }
   }
 }

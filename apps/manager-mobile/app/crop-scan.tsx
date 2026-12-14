@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, ActivityIndicator, TouchableOpacity, Image, Alert } from 'react-native';
 import { Camera, useCameraDevice, useCameraPermission, useFrameProcessor } from 'react-native-vision-camera';
 import { useTensorflowModel, TensorflowModel } from 'react-native-fast-tflite';
@@ -7,24 +7,50 @@ import { Worklets } from 'react-native-worklets-core';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import firestore from '@react-native-firebase/firestore';
+import auth from '@react-native-firebase/auth';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { mediaQueue } from '../services/MediaQueueService';
 
+// Expected labels from the model (Order matters! Must match training)
+// French display names — order mirrors the model's training classes.
+const LABELS = ['Manioc', 'Maïs', 'Banane', 'Sain'];
+
 export default function CropScanScreen() {
-    const { taskId } = useLocalSearchParams();
+    const { taskId: routeTaskId } = useLocalSearchParams<{ taskId?: string }>();
     const router = useRouter();
     const { hasPermission, requestPermission } = useCameraPermission();
     const device = useCameraDevice('back');
     const cameraRef = useRef<Camera>(null);
 
+    const [resolvedTaskId, setResolvedTaskId] = useState<string | undefined>(routeTaskId);
     const [model, setModel] = useState<TensorflowModel | null>(null);
     const [prediction, setPrediction] = useState<string | null>(null);
     const [capturedPhoto, setCapturedPhoto] = useState<any>(null);
     const [saving, setSaving] = useState(false);
 
     // Load the TFLite model
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const plugin = useTensorflowModel(require('../assets/crop_verification_metadata.tflite'));
     const { resize } = useResizePlugin();
+
+    // If opened from the Tools tab without a taskId, resolve the operator's first active pending task
+    useEffect(() => {
+        if (routeTaskId) {
+            setResolvedTaskId(routeTaskId);
+            return;
+        }
+        const uid = auth().currentUser?.uid;
+        const q = uid
+            ? firestore().collection('tasks').where('assignedTo', '==', uid).where('status', '==', 'pending').limit(1)
+            : firestore().collection('tasks').where('status', '==', 'pending').limit(1);
+        q.get()
+            .then(snap => {
+                if (!snap.empty) {
+                    setResolvedTaskId(snap.docs[0].id);
+                }
+            })
+            .catch(() => {});
+    }, [routeTaskId]);
 
     useEffect(() => {
         if (plugin.state === 'loaded' && plugin.model) {
@@ -38,15 +64,11 @@ export default function CropScanScreen() {
         if (!hasPermission) {
             requestPermission();
         }
-    }, [hasPermission]);
+    }, [hasPermission, requestPermission]);
 
     const updatePrediction = Worklets.createRunOnJS((resultString: string) => {
         setPrediction(resultString);
     });
-
-    // Expected labels from the model (Order matters! Must match training)
-    // French display names — order mirrors the model's training classes.
-    const LABELS = ['Manioc', 'Maïs', 'Banane', 'Sain'];
 
     const frameProcessor = useFrameProcessor((frame) => {
         'worklet';
@@ -85,7 +107,7 @@ export default function CropScanScreen() {
         } catch (e) {
             console.error('Inference error:', e);
         }
-    }, [model]);
+    }, [model, resize, updatePrediction]);
 
     const takePhoto = async () => {
         if (cameraRef.current) {
@@ -102,16 +124,20 @@ export default function CropScanScreen() {
     };
 
     const saveEvidence = async () => {
-        if (!capturedPhoto || !taskId) return;
+        if (!capturedPhoto) return;
+        if (!resolvedTaskId) {
+            Alert.alert('Aucune tâche active', 'Sélectionnez d’abord une tâche en attente depuis l’accueil.');
+            return;
+        }
 
         setSaving(true);
         try {
             // OUTBOX PATTERN: Offline Queue
             await mediaQueue.addJob({
                 localPath: capturedPhoto.path,
-                storagePath: `evidence/${taskId}/${Date.now()}.jpg`,
+                storagePath: `evidence/${resolvedTaskId}/${Date.now()}.jpg`,
                 firestoreCollection: 'tasks',
-                firestoreId: taskId as string,
+                firestoreId: resolvedTaskId,
                 fieldName: 'evidence',
                 metadata: {
                     type: 'photo_ai_crop',
