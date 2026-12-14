@@ -96,8 +96,13 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
             issuedBy: userId,
             amount,
             currency,
-            purpose: reqData.description || "Achat de fournitures",
-            restrictedTo: reqData.purposeCategory ? [reqData.purposeCategory] : [],
+            purpose: reqData.purpose || reqData.description || "Achat de fournitures",
+            // The mobile app writes `restrictedTo` (array); older/seeded requests use a single category field.
+            restrictedTo: Array.isArray(reqData.restrictedTo) && reqData.restrictedTo.length > 0
+                ? reqData.restrictedTo
+                : (reqData.purposeCategory || reqData.category)
+                    ? [reqData.purposeCategory || reqData.category]
+                    : [],
             restrictedSupplierIds: reqData.supplierId ? [reqData.supplierId] : [],
             status: "active",
             amountRedeemed: 0,

@@ -119,18 +119,21 @@ export function PriceReviewPanel() {
         setProcessingId(id);
         setErrorMessage(null);
 
-        // Optimistically update local state
+        // Optimistically update local state, remembering the previous status for rollback
+        const previousStatus = submissions.find(s => s.id === id)?.status;
         setSubmissions(prev => prev.map(s => s.id === id ? { ...s, status: action } : s));
 
         // If this is a real Firestore document (not sp1..sp5 demo fallback), invoke the Cloud Function
         if (!id.startsWith('sp')) {
             try {
                 const approvePriceFn = httpsCallable(functions, 'approveSupplierPrice');
-                await approvePriceFn({
-                    priceId: id,
-                    action: action === 'approved' ? 'approve' : 'reject',
-                });
+                // The function expects the resulting status ('approved' | 'rejected').
+                await approvePriceFn({ priceId: id, action });
             } catch (err: any) {
+                // Nothing changed server-side, so the listener won't correct us: roll back.
+                if (previousStatus) {
+                    setSubmissions(prev => prev.map(s => s.id === id ? { ...s, status: previousStatus } : s));
+                }
                 setErrorMessage(err?.message || 'Erreur lors de la validation du prix.');
             }
         }

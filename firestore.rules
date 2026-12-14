@@ -20,6 +20,28 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
     
+    // Fields on users/{uid} that Cloud Functions trust; never self-editable.
+    function touchesProtectedUserFields() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'role', 'availableBalance', 'totalInvested',
+        'approvedByAdmin', 'accountStatus', 'gougingStrikes'
+      ]);
+    }
+
+    function isValidSelfSignup(data) {
+      return data.role in ['funder', 'supplier']
+        && data.get('availableBalance', 0) == 0
+        && data.get('totalInvested', 0) == 0
+        && data.get('gougingStrikes', 0) == 0
+        && data.get('accountStatus', 'active') == 'active';
+    }
+
+    // Payout amounts must be non-negative numbers (a negative payout would
+    // credit the funder's wallet in approveAndPayTask).
+    function hasValidPayoutAmount(data) {
+      return data.get('payoutAmount', 0) is number && data.get('payoutAmount', 0) >= 0;
+    }
+
     // Check if the user is assigned to the task
     function isAssignedToTask(resourceData) {
       return isAuthenticated() && resourceData.assignedTo == request.auth.uid;
@@ -27,12 +49,19 @@ service cloud.firestore {
 
     // --- Users Collection ---
     match /users/{userId} {
-      // Users can read/write their own profile
-      allow get, update: if isOwner(userId);
+      // Users can read their own profile
+      allow get: if isOwner(userId) || hasRole('admin');
+      // Users can edit their own profile, but never the fields the backend
+      // trusts for authorization and money (role, balances, approval, strikes).
+      // Those change only through Cloud Functions or an admin.
+      allow update: if (isOwner(userId) && !touchesProtectedUserFields())
+        || hasRole('admin');
       // Public profiles allowed for admins
       allow list: if hasRole('admin');
-      // Users can create their own profile on sign-up (doc ID must match auth UID)
-      allow create: if isOwner(userId) || hasRole('admin');
+      // Users can create their own profile on sign-up (doc ID must match auth UID).
+      // Self-registration is limited to funder/supplier with no starting balance.
+      allow create: if (isOwner(userId) && isValidSelfSignup(request.resource.data))
+        || hasRole('admin');
       // Only admins can delete users
       allow delete: if hasRole('admin');
     }
@@ -51,12 +80,13 @@ service cloud.firestore {
       allow read: if isAuthenticated();
 
       // Creation: Only Admin/Funder
-      allow create: if hasRole('admin') || hasRole('funder');
+      allow create: if (hasRole('admin') || hasRole('funder'))
+        && hasValidPayoutAmount(request.resource.data);
 
       // Update: STRICT State Machine + Evidence Upload
       allow update: if 
         // 1. Admin/Funder Authority (Can do anything, e.g. move to Completed/Rejected)
-        (hasRole('admin') || hasRole('funder')) 
+        ((hasRole('admin') || hasRole('funder')) && hasValidPayoutAmount(request.resource.data))
         || 
         // 2. Operator (Farmer) Workflow
         (

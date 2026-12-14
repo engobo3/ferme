@@ -109,11 +109,12 @@ export default function ApprovalQueue() {
         setFeedback(null);
         try {
             const voucherFn = httpsCallable(functions, 'approveVoucherRequest');
-            const res = await voucherFn({ requestId, action });
-            const data = res.data as { voucherCode?: string };
+            // The function expects the resulting status ('approved' | 'rejected'), not the verb.
+            const res = await voucherFn({ requestId, action: action === 'approve' ? 'approved' : 'rejected' });
+            const data = res.data as { voucherId?: string };
             if (action === 'approve') {
                 setFeedback({
-                    text: ta('appr.voucherApprovedMsg', { code: data?.voucherCode || 'BON-OK' }),
+                    text: ta('appr.voucherApprovedMsg', { code: data?.voucherId || 'BON-OK' }),
                     isError: false,
                 });
             } else {
