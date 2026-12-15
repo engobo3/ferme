@@ -1,11 +1,12 @@
 "use client";
-import React, { useEffect, useState } from 'react';
-import { collection, query, where, onSnapshot, addDoc, getDocs, limit } from 'firebase/firestore';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, query, where, onSnapshot, addDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { formatMoney, type CurrencyCode, type TaskStatus } from '@diaspora-trust/core-logic';
 import { getTaskStatusDisplay, useI18n } from '@diaspora-trust/shared-ui';
 import { db, functions } from '../../lib/firebase';
 import { useAppT, type AppStringKey } from '../../lib/i18n';
+import { useFarms } from '../../lib/useFarms';
 
 /** A confidence reason, kept as a key + params so it renders in both locales. */
 interface AIReason {
@@ -58,8 +59,21 @@ function asCurrency(value: unknown): CurrencyCode {
 export default function ApprovalQueue() {
     const { t, locale } = useI18n();
     const { ta } = useAppT();
-    const [tasks, setTasks] = useState<any[]>([]);
-    const [voucherRequests, setVoucherRequests] = useState<any[]>([]);
+    const { farms, isAdmin, loading: farmsLoading } = useFarms();
+    const [allTasks, setTasks] = useState<any[]>([]);
+    const [allVoucherRequests, setVoucherRequests] = useState<any[]>([]);
+    // An investor reviews work on their own farms only (the backend enforces
+    // the same rule); an admin sees every farm.
+    const farmIds = useMemo(() => new Set(farms.map(f => f.id)), [farms]);
+    const farmName = (id: unknown) => farms.find(f => f.id === id)?.name ?? (typeof id === 'string' && id ? id : '—');
+    const tasks = useMemo(
+        () => (isAdmin ? allTasks : allTasks.filter(t => farmIds.has(t.farmId))),
+        [allTasks, farmIds, isAdmin],
+    );
+    const voucherRequests = useMemo(
+        () => (isAdmin ? allVoucherRequests : allVoucherRequests.filter(r => farmIds.has(r.farmId))),
+        [allVoucherRequests, farmIds, isAdmin],
+    );
     // Ids with an action in flight. A Set (not a single slot) so one row
     // finishing can never re-enable another row that is still processing.
     const [processingIds, setProcessingIds] = useState<Set<string>>(() => new Set());
@@ -75,6 +89,8 @@ export default function ApprovalQueue() {
     const [taskAmount, setTaskAmount] = useState('45000');
     const [taskCurrency, setTaskCurrency] = useState<'CDF' | 'XOF'>('CDF');
     const [creatingTask, setCreatingTask] = useState(false);
+    const [taskFarmId, setTaskFarmId] = useState('');
+    const selectedFarm = farms.find(f => f.id === taskFarmId) ?? farms[0];
 
     useEffect(() => {
         const qTasks = query(collection(db, 'tasks'), where('status', '==', 'in_review'));
@@ -171,20 +187,21 @@ export default function ApprovalQueue() {
         setCreatingTask(true);
         setFeedback(null);
         try {
-            // A task must be assigned to a real operator profile — never a placeholder id.
-            const opSnap = await getDocs(
-                query(collection(db, 'users'), where('role', '==', 'operator'), limit(1))
-            );
-            if (opSnap.empty) {
+            // A task belongs to one of the user's farms and goes to that farm's manager.
+            if (!selectedFarm) {
+                setFeedback({ text: ta('appr.noFarm'), isError: true });
+                return;
+            }
+            const operatorId = selectedFarm.managerId;
+            if (!operatorId) {
                 setFeedback({ text: ta('appr.noOperator'), isError: true });
                 return;
             }
-            const operatorId = opSnap.docs[0].id;
 
             await addDoc(collection(db, 'tasks'), {
                 title: taskTitle.trim(),
                 description: taskDesc.trim() || taskTitle.trim(),
-                farmId: 'ferme-kikwit',
+                farmId: selectedFarm.id,
                 assignedTo: operatorId,
                 status: 'pending',
                 payoutAmount,
@@ -282,8 +299,22 @@ export default function ApprovalQueue() {
                             </div>
                         </div>
                     </div>
-                    <div className="flex gap-4 items-end">
-                        <div className="flex-1">
+                    <div className="flex gap-4 items-end flex-wrap">
+                        <div className="w-56">
+                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">{ta('appr.taskFarmLabel')}</label>
+                            <select
+                                value={selectedFarm?.id ?? ''}
+                                onChange={e => setTaskFarmId(e.target.value)}
+                                disabled={farms.length === 0}
+                                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                            >
+                                {farms.length === 0 && (
+                                    <option value="">{farmsLoading ? t('common.loading') : ta('appr.noFarmOption')}</option>
+                                )}
+                                {farms.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                            </select>
+                        </div>
+                        <div className="flex-1 min-w-[220px]">
                             <label className="block text-xs font-bold text-slate-500 uppercase mb-1">{ta('appr.taskDescLabel')}</label>
                             <input
                                 type="text"
@@ -295,7 +326,7 @@ export default function ApprovalQueue() {
                         </div>
                         <button
                             type="submit"
-                            disabled={creatingTask}
+                            disabled={creatingTask || !selectedFarm}
                             className="px-6 py-2 bg-primary hover:bg-primary-dark text-white font-bold rounded-lg text-sm disabled:opacity-50"
                         >
                             {creatingTask ? ta('appr.processing') : ta('appr.taskCreateSubmit')}
@@ -511,7 +542,7 @@ export default function ApprovalQueue() {
                                         <p className="text-xs text-slate-400">
                                             {ta('appr.voucherMeta', {
                                                 operator: req.requestedBy || req.operatorId || '—',
-                                                project: req.farmId || '—',
+                                                project: farmName(req.farmId),
                                             })}
                                         </p>
                                     </div>

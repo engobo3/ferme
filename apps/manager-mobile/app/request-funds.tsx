@@ -16,7 +16,7 @@ export default function RequestFundsScreen() {
   const currentUser = auth().currentUser;
   const operatorId = currentUser?.uid ?? '';
 
-  const [farmId, setFarmId] = useState<string>('ferme-kikwit');
+  const [farmId, setFarmId] = useState<string>('');
   const [region, setRegion] = useState<RegionId>(DEFAULT_REGION_ID);
   const [profileLoading, setProfileLoading] = useState(true);
 
@@ -32,14 +32,22 @@ export default function RequestFundsScreen() {
       .collection('users')
       .doc(operatorId)
       .get()
-      .then((snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          if (data?.farmIds?.length) setFarmId(data.farmIds[0]);
-          if (data?.region === 'kinshasa' || data?.region === 'cotonou') {
-            setRegion(data.region);
-          }
+      .then(async (snap) => {
+        const data = snap.exists() ? snap.data() : undefined;
+        if (data?.region === 'kinshasa' || data?.region === 'cotonou') {
+          setRegion(data.region);
         }
+        if (data?.farmIds?.length) {
+          setFarmId(data.farmIds[0]);
+          return;
+        }
+        // No farm on the profile: use the farm this operator manages, if any.
+        const managed = await firestore()
+          .collection('farms')
+          .where('managerId', '==', operatorId)
+          .limit(1)
+          .get();
+        if (!managed.empty) setFarmId(managed.docs[0].id);
       })
       .catch((err) => console.error('Erreur de chargement du profil :', err))
       .finally(() => setProfileLoading(false));

@@ -20,6 +20,8 @@ import { Task, formatMoney, getRegion, isOverdue, formatDateShort, CurrencyCode 
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { StatusBadge } from '@diaspora-trust/shared-ui/src/components/StatusBadge';
 import { mediaQueue } from '../../services/MediaQueueService';
+// Side effect: replays material events recorded offline once the network is back.
+import '../../services/MaterialEventQueue';
 
 export default function HomeScreen() {
   const router = useRouter();

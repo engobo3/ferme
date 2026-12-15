@@ -18,18 +18,32 @@ function asCurrency(value: unknown): CurrencyCode {
     return value === 'XOF' || value === 'USD' ? value : 'CDF';
 }
 
+/** Read a { CDF: n, XOF: n } map from Firestore; null when the profile has none. */
+function readAmounts(raw: unknown): Partial<Record<CurrencyCode, number>> | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out: Partial<Record<CurrencyCode, number>> = {};
+    for (const [currency, value] of Object.entries(raw as Record<string, unknown>)) {
+        const n = Number(value);
+        if ((currency === 'CDF' || currency === 'XOF' || currency === 'USD') && Number.isFinite(n)) {
+            out[currency] = n;
+        }
+    }
+    return out;
+}
+
 export default function FinancialWidget({ userId, auditMode, setAuditMode }: FinancialWidgetProps) {
     const { t } = useI18n();
     const { ta } = useAppT();
     const [stats, setStats] = useState<{
-        totalInvested: number;
-        balance: number;
+        /** Amounts per currency: a wallet never mixes CDF and XOF. */
+        invested: Partial<Record<CurrencyCode, number>>;
+        balances: Partial<Record<CurrencyCode, number>>;
         activeTasks: number;
         /** null until the first tasks snapshot arrives (neutral loading state). */
         completionPercent: number | null;
     }>({
-        totalInvested: 0,
-        balance: 0,
+        invested: {},
+        balances: {},
         activeTasks: 0,
         completionPercent: null,
     });
@@ -43,16 +57,18 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
         const unsubUser = onSnapshot(doc(db, 'users', userId), (userDoc) => {
             if (userDoc.exists()) {
                 const data = userDoc.data();
-                setStats(prev => ({
-                    ...prev,
-                    totalInvested: data.totalInvested || 0,
-                    balance: data.availableBalance || 0,
-                }));
                 // An explicit currency wins; otherwise derive it from the region.
                 const region = typeof data.region === 'string' ? data.region.toLowerCase() : '';
-                setUserCurrency(
-                    data.currency ? asCurrency(data.currency) : region === 'cotonou' ? 'XOF' : 'CDF',
-                );
+                const home: CurrencyCode =
+                    data.currency ? asCurrency(data.currency) : region === 'cotonou' ? 'XOF' : 'CDF';
+                setUserCurrency(home);
+                // Per-currency maps are the source of truth; older profiles only
+                // have one number, which is in the investor's home currency.
+                setStats(prev => ({
+                    ...prev,
+                    balances: readAmounts(data.balances) ?? { [home]: Number(data.availableBalance) || 0 },
+                    invested: readAmounts(data.investedByCurrency) ?? { [home]: Number(data.totalInvested) || 0 },
+                }));
             }
         }, (error) => {
             console.error('FinancialWidget user listener failed:', error);
@@ -111,11 +127,11 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
             <div className="p-6 grid grid-cols-2 gap-6">
                 <div>
                     <p className="text-slate-500 text-xs font-bold uppercase mb-1">{t('money.invested')}</p>
-                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.totalInvested, userCurrency)}</p>
+                    <AmountList amounts={stats.invested} home={userCurrency} />
                 </div>
                 <div>
                     <p className="text-slate-500 text-xs font-bold uppercase mb-1">{t('money.available')}</p>
-                    <p className="text-2xl font-bold text-slate-900">{formatMoneyCompact(stats.balance, userCurrency)}</p>
+                    <AmountList amounts={stats.balances} home={userCurrency} />
                 </div>
             </div>
 
@@ -169,6 +185,23 @@ export default function FinancialWidget({ userId, auditMode, setAuditMode }: Fin
                     {auditMode ? ta('fin.auditOn') : ta('fin.auditToggle')}
                 </button>
             </div>
+        </div>
+    );
+}
+
+/** One line per currency held; the home currency always shows, others only when non-zero. */
+function AmountList({ amounts, home }: { amounts: Partial<Record<CurrencyCode, number>>; home: CurrencyCode }) {
+    const entries = (Object.entries(amounts) as [CurrencyCode, number][])
+        .filter(([currency, amount]) => currency === home || amount !== 0)
+        .sort(([a], [b]) => (a === home ? -1 : b === home ? 1 : a.localeCompare(b)));
+    const rows: [CurrencyCode, number][] = entries.length > 0 ? entries : [[home, 0]];
+    return (
+        <div>
+            {rows.map(([currency, amount], i) => (
+                <p key={currency} className={i === 0 ? 'text-2xl font-bold text-slate-900' : 'text-sm font-bold text-slate-600'}>
+                    {formatMoneyCompact(amount, currency)}
+                </p>
+            ))}
         </div>
     );
 }

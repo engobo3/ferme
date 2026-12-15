@@ -214,7 +214,9 @@ export default function WalkToMeasureScreen() {
                     }),
                     // 2. Reality Boundary & GeoJSON (For Web Dashboard Truth Gap)
                     realityBoundary: coordsToSave,
-                    geojson: {
+                    // Stored as a JSON string: Firestore rejects nested arrays, which a
+                    // GeoJSON polygon always contains. The dashboard parses it back.
+                    geojson: JSON.stringify({
                         type: 'Feature',
                         geometry: {
                             type: 'Polygon',
@@ -224,7 +226,7 @@ export default function WalkToMeasureScreen() {
                             areaHa: areaToSave,
                             verifiedAt: new Date().toISOString()
                         }
-                    }
+                    })
                 });
 
                 await firestore().collection('farm_measurements').add({

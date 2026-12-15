@@ -12,8 +12,19 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    // A role only counts while the account is active: sign-ups awaiting admin
+    // approval ('pending') and suspended accounts hold no privileges.
     function hasRole(role) {
-      return isAuthenticated() && getUserData().role == role;
+      return isAuthenticated()
+        && getUserData().role == role
+        && getUserData().get('accountStatus', 'active') == 'active';
+    }
+
+    // True when the caller owns the given farm.
+    function ownsFarm(farmId) {
+      return farmId is string
+        && exists(/databases/$(database)/documents/farms/$(farmId))
+        && get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == request.auth.uid;
     }
 
     function isOwner(userId) {
@@ -23,17 +34,29 @@ service cloud.firestore {
     // Fields on users/{uid} that Cloud Functions trust; never self-editable.
     function touchesProtectedUserFields() {
       return request.resource.data.diff(resource.data).affectedKeys().hasAny([
-        'role', 'availableBalance', 'totalInvested',
-        'approvedByAdmin', 'accountStatus', 'gougingStrikes'
-      ]);
+          'role', 'availableBalance', 'totalInvested',
+          'balances', 'investedByCurrency', 'farmIds',
+          'approvedByAdmin', 'accountStatus', 'gougingStrikes'
+        ])
+        // A funder's region/currency decides which currency an older single
+        // balance is read in, so it must not be self-editable either.
+        || (resource.data.role in ['funder', 'admin']
+          && request.resource.data.diff(resource.data).affectedKeys().hasAny(['region', 'currency']));
     }
 
+    // Self-registration: funders start 'pending' and suppliers unapproved; an
+    // admin activates them. Nobody can register with money, farms or strikes.
     function isValidSelfSignup(data) {
       return data.role in ['funder', 'supplier']
         && data.get('availableBalance', 0) == 0
         && data.get('totalInvested', 0) == 0
         && data.get('gougingStrikes', 0) == 0
-        && data.get('accountStatus', 'active') == 'active';
+        && !data.keys().hasAny(['balances', 'investedByCurrency', 'farmIds'])
+        && data.get('approvedByAdmin', false) == false
+        && (
+          (data.role == 'funder' && data.get('accountStatus', '') == 'pending')
+          || (data.role == 'supplier' && data.get('accountStatus', 'active') == 'active')
+        );
     }
 
     // Payout amounts must be non-negative numbers (a negative payout would
@@ -73,22 +96,35 @@ service cloud.firestore {
       // Everyone can view active farms
       allow read: if isAuthenticated();
       
-      // Only Admins or Funders (Investors) can create/edit farms
-      allow write: if hasRole('admin') || hasRole('funder');
+      // Admins manage every farm. A funder may create a farm they own and edit
+      // their own farms, but never hand themselves someone else's.
+      allow create: if hasRole('admin')
+        || (hasRole('funder') && request.resource.data.ownerId == request.auth.uid);
+      allow update: if hasRole('admin')
+        || (hasRole('funder')
+          && resource.data.ownerId == request.auth.uid
+          && request.resource.data.ownerId == request.auth.uid);
+      allow delete: if hasRole('admin');
     }
 
     // --- Tasks Collection ---
     match /tasks/{taskId} {
       allow read: if isAuthenticated();
 
-      // Creation: Only Admin/Funder
-      allow create: if (hasRole('admin') || hasRole('funder'))
+      // Creation: admin anywhere, funder only on a farm they own
+      allow create: if (hasRole('admin')
+          || (hasRole('funder') && ownsFarm(request.resource.data.farmId)))
         && hasValidPayoutAmount(request.resource.data);
 
       // Update: STRICT State Machine + Evidence Upload
       allow update: if 
-        // 1. Admin/Funder Authority (Can do anything, e.g. move to Completed/Rejected)
-        ((hasRole('admin') || hasRole('funder')) && hasValidPayoutAmount(request.resource.data))
+        // 1. Admin authority anywhere; funder authority on their own farm's tasks
+        //    (the task cannot be moved to another farm)
+        ((hasRole('admin')
+            || (hasRole('funder')
+              && ownsFarm(resource.data.farmId)
+              && request.resource.data.farmId == resource.data.farmId))
+          && hasValidPayoutAmount(request.resource.data))
         || 
         // 2. Operator (Farmer) Workflow
         (

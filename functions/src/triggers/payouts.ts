@@ -2,6 +2,8 @@ import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
 import { v4 as uuidv4 } from "uuid";
 import { sendPayout, resolvePayoutRoute, isLivePayoutMode } from "../utils/pawapay";
+import { balanceIn, homeCurrency, isAccountActive, walletUpdate } from "../utils/wallet";
+import { refundPayout } from "../utils/payout-ledger";
 
 /**
  * approveAndPayTask
@@ -86,6 +88,18 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
         if (funderData.role !== 'funder' && funderData.role !== 'admin') {
             throw new functions.https.HttpsError("permission-denied", "Only Funders can approve.");
         }
+        if (!isAccountActive(funderData)) {
+            throw new functions.https.HttpsError("permission-denied", "This account is not active.");
+        }
+        // A funder pays only for work on their own farm; admins may approve anywhere.
+        if (funderData.role !== 'admin') {
+            const farmId = typeof taskData.farmId === 'string' ? taskData.farmId : '';
+            const farmDoc = farmId ? await transaction.get(db.collection("farms").doc(farmId)) : null;
+            if (!farmDoc || !farmDoc.exists || farmDoc.data()!.ownerId !== funderId) {
+                throw new functions.https.HttpsError("permission-denied",
+                    "This task belongs to a farm you do not own.");
+            }
+        }
         if (taskData.status !== 'in_review') {
             throw new functions.https.HttpsError("failed-precondition", `Task must be 'in_review'. Current: ${taskData.status}`);
         }
@@ -99,7 +113,7 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             throw new functions.https.HttpsError("failed-precondition", "Task payout amount is invalid.");
         }
         const payoutAmount = Math.round(rawAmount);
-        const payoutCurrency = taskData.payoutCurrency || (funderData.region === 'cotonou' ? 'XOF' : 'CDF');
+        const payoutCurrency = String(taskData.payoutCurrency || homeCurrency(funderData)).toUpperCase();
         const dailyLimit = DAILY_LIMIT_BY_CURRENCY[payoutCurrency] ?? DAILY_LIMIT_BY_CURRENCY.CDF;
         const recentTotal = recentTotalsByCurrency[payoutCurrency] || 0;
 
@@ -110,10 +124,12 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
             );
         }
 
-        const currentBalance = Number(funderData.availableBalance) || 0;
+        // Each currency has its own balance: CDF work is never paid from XOF money.
+        const currentBalance = balanceIn(funderData, payoutCurrency);
 
         if (currentBalance < payoutAmount) {
-            throw new functions.https.HttpsError("resource-exhausted", "Insufficient wallet balance.");
+            throw new functions.https.HttpsError("resource-exhausted",
+                `Insufficient ${payoutCurrency} wallet balance.`);
         }
 
         // Nothing to pay (e.g. scheduler-generated routine tasks): approve without a payout.
@@ -157,8 +173,7 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
 
         // Atomic DB updates
         transaction.update(funderRef, {
-            availableBalance: currentBalance - payoutAmount,
-            totalInvested: (Number(funderData.totalInvested) || 0) + payoutAmount,
+            ...walletUpdate(funderData, payoutCurrency, payoutAmount, "spend"),
             updatedAt: now,
         });
 
@@ -195,30 +210,10 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
     }
 
     const taskRef = db.collection("tasks").doc(taskId);
-    const funderRef = db.collection("users").doc(funderId);
     const transactionRef = db.collection("transactions").doc(payoutId);
 
     // Undo the ledger changes after a definitive refusal so the task can be approved again.
-    const revertPayout = async (failureReason: string) => {
-        const batch = db.batch();
-        const now = Date.now();
-        batch.update(funderRef, {
-            availableBalance: admin.firestore.FieldValue.increment(txnResult.payoutAmount),
-            totalInvested: admin.firestore.FieldValue.increment(-txnResult.payoutAmount),
-            updatedAt: now,
-        });
-        batch.update(taskRef, {
-            status: 'in_review',
-            isPaid: false,
-            payoutId: admin.firestore.FieldValue.delete(),
-            paidAt: admin.firestore.FieldValue.delete(),
-            lastPayoutError: failureReason,
-            updatedAt: now,
-        });
-        batch.update(transactionRef, { status: 'failed', failureReason, updatedAt: now });
-        batch.delete(lockRef);
-        await batch.commit();
-    };
+    const revertPayout = (failureReason: string) => refundPayout(db, payoutId, failureReason);
 
     // Hold everything as-is when we cannot tell whether the money moved.
     const holdForReconciliation = async (failureReason: string) => {
@@ -252,6 +247,8 @@ export const approveAndPayTask = functions.https.onCall(async (data, context) =>
         await transactionRef.update({
             status: 'completed',
             simulated: result.simulated,
+            // 'accepted' is not yet 'delivered': reconcileHeldPayouts follows it up.
+            providerStatus: result.simulated ? 'simulated' : 'accepted',
             updatedAt: Date.now(),
         });
         return {

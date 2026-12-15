@@ -24,6 +24,15 @@ export function useVoucherRequest(farmId: string, operatorId: string) {
         purpose: string;
         restrictedTo: SupplierCategory[];
     }) => {
+        if (!farmId) {
+            // A request with no farm cannot be routed to the investor who owns it.
+            setState({
+                isSubmitting: false,
+                error: 'Aucune ferme n’est associée à votre profil. Contactez l’administrateur.',
+                success: false,
+            });
+            return;
+        }
         setState({ isSubmitting: true, error: null, success: false });
 
         try {

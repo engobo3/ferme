@@ -11,6 +11,10 @@ export interface User {
     // For Funders (Diaspora):
     totalInvested?: number;
     availableBalance?: number;
+    /** Available balance per currency (source of truth once present). */
+    balances?: Record<string, number>;
+    /** Amount invested per currency. */
+    investedByCurrency?: Record<string, number>;
     // For Operators (Farmers):
     farmIds?: string[];
     phoneNumber?: string;
@@ -22,7 +26,7 @@ export interface User {
     businessName?: string;
     businessLocation?: { latitude: number; longitude: number; address?: string };
     gougingStrikes?: number;
-    accountStatus?: 'active' | 'suspended';
+    accountStatus?: 'active' | 'pending' | 'suspended';
 }
 
 export interface Farm {
@@ -103,7 +107,11 @@ export interface Transaction {
     type: TransactionType;
     relatedId?: string;
     description: string;
-    status: 'pending' | 'completed' | 'failed';
+    status: 'pending' | 'completed' | 'failed' | 'pending_reconciliation';
+    /** Payouts only: what the payment provider last said. */
+    providerStatus?: 'simulated' | 'accepted' | 'completed' | 'failed';
+    recipient?: string;
+    failureReason?: string;
     createdAt: number;
 }
 

@@ -6,6 +6,7 @@ import { db } from '../lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import * as turf from '@turf/turf';
 import { useAppT, type AppStringKey } from '../lib/i18n';
+import { useFarms } from '../lib/useFarms';
 
 interface StatusMessage {
     text: string;
@@ -85,6 +86,9 @@ function toValidatedRing(raw: any[]): number[][] {
 
 export default function SurveyImporter({ userId }: { userId: string }) {
     const { ta } = useAppT();
+    const { farms } = useFarms();
+    const [farmId, setFarmId] = useState('');
+    const selectedFarm = farms.find(f => f.id === farmId) ?? farms[0];
     const [status, setStatus] = useState<StatusMessage | null>(null);
     const [loading, setLoading] = useState(false);
     const [previewData, setPreviewData] = useState<{ areaHa: number, coordinates: any[] } | null>(null);
@@ -172,6 +176,10 @@ export default function SurveyImporter({ userId }: { userId: string }) {
 
     const confirmUpload = async () => {
         if (!previewData) return;
+        if (!selectedFarm) {
+            setStatus({ text: ta('survey.noFarm'), isError: true });
+            return;
+        }
         setLoading(true);
         setStatus({ text: ta('survey.uploading'), isError: false });
 
@@ -181,11 +189,11 @@ export default function SurveyImporter({ userId }: { userId: string }) {
             await addDoc(collection(db, 'tasks'), {
                 title: `Levé importé (${previewData.areaHa} ha)`,
                 description: `Importé depuis un fichier de levé professionnel. Superficie : ${previewData.areaHa} hectares.`,
-                farmId: 'ferme-kikwit',
+                farmId: selectedFarm.id,
                 assignedTo: userId,
                 status: 'pending',
                 payoutAmount: 0,
-                payoutCurrency: 'CDF',
+                payoutCurrency: selectedFarm.region === 'cotonou' ? 'XOF' : 'CDF',
                 isPaid: false,
                 dueDate: Date.now() + 30 * 24 * 60 * 60 * 1000, // 30 days default
                 // Government-Ready "Ghost Polygon"
@@ -226,6 +234,20 @@ export default function SurveyImporter({ userId }: { userId: string }) {
                     <p className="text-xs text-gray-400 mt-2">{ta('survey.compatible')}</p>
                 </label>
             </div>
+            {previewData && (
+                <div className="mt-4">
+                    <label className="block text-xs font-bold text-gray-500 uppercase mb-1">{ta('appr.taskFarmLabel')}</label>
+                    <select
+                        value={selectedFarm?.id ?? ''}
+                        onChange={e => setFarmId(e.target.value)}
+                        disabled={farms.length === 0}
+                        className="w-full max-w-xs px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                    >
+                        {farms.length === 0 && <option value="">{ta('appr.noFarmOption')}</option>}
+                        {farms.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </select>
+                </div>
+            )}
             {previewData && (
                 <div className="mt-6 bg-info-soft/50 p-4 rounded-lg border border-info-soft">
                     <h4 className="font-bold text-info mb-2">{ta('survey.analysis')}</h4>

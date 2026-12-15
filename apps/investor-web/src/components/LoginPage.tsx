@@ -43,6 +43,8 @@ export default function LoginPage() {
                     displayName: displayName.trim() || email.split('@')[0],
                     email,
                     role: 'funder',
+                    // New investors wait for an administrator to activate the account.
+                    accountStatus: 'pending',
                     createdAt: Date.now(),
                     updatedAt: Date.now(),
                 });

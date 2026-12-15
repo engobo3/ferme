@@ -5,8 +5,9 @@ import { useI18n } from '@diaspora-trust/shared-ui';
 import { auth } from '../lib/firebase';
 import { useAuth } from './AuthProvider';
 import { useAppT } from '../lib/i18n';
+import { useFarms } from '../lib/useFarms';
 
-type Tab = 'overview' | 'watchtower' | 'approvals' | 'construction' | 'legal';
+type Tab = 'overview' | 'watchtower' | 'approvals' | 'construction' | 'legal' | 'admin';
 
 interface SidebarProps {
     activeTab: Tab;
@@ -14,7 +15,8 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ activeTab, setActiveTab }: SidebarProps) {
-    const { user } = useAuth();
+    const { user, role } = useAuth();
+    const { farms, loading: farmsLoading } = useFarms();
     const { t } = useI18n();
     const { ta } = useAppT();
 
@@ -27,6 +29,7 @@ export default function Sidebar({ activeTab, setActiveTab }: SidebarProps) {
         { id: 'approvals', label: t('nav.approvals'), icon: '✅' },
         { id: 'construction', label: t('nav.construction'), icon: '🏗️' },
         { id: 'legal', label: t('nav.legal'), icon: '⚖️' },
+        ...(role === 'admin' ? [{ id: 'admin' as Tab, label: ta('admin.nav'), icon: '🛠️' }] : []),
     ];
 
     return (
@@ -46,18 +49,29 @@ export default function Sidebar({ activeTab, setActiveTab }: SidebarProps) {
             <div className="px-4 pt-6 pb-2">
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3 pl-2">{ta('side.myPortfolio')}</p>
                 <div className="space-y-2">
-                    {/* Project A: Farm (Active) */}
-                    <button
-                        type="button"
-                        onClick={() => setActiveTab('overview')}
-                        className="w-full flex items-center gap-3 p-3 bg-slate-800 rounded-xl border-l-4 border-primary-bright shadow-md hover:bg-slate-800/80 transition-colors"
-                    >
-                        <span className="text-lg">🚜</span>
-                        <div className="text-left">
-                            <p className="text-sm font-bold text-white">{ta('side.kikwitFarm')}</p>
-                            <p className="text-[10px] text-green-400">{ta('side.farmStatus')}</p>
-                        </div>
-                    </button>
+                    {/* The user's real farms (all farms for an admin) */}
+                    {farms.slice(0, 3).map(farm => (
+                        <button
+                            key={farm.id}
+                            type="button"
+                            onClick={() => setActiveTab('overview')}
+                            className="w-full flex items-center gap-3 p-3 bg-slate-800 rounded-xl border-l-4 border-primary-bright shadow-md hover:bg-slate-800/80 transition-colors"
+                        >
+                            <span className="text-lg">🚜</span>
+                            <div className="text-left min-w-0">
+                                <p className="text-sm font-bold text-white truncate">{farm.name}</p>
+                                <p className="text-[10px] text-green-400">{ta('side.farmActive')}</p>
+                            </div>
+                        </button>
+                    ))}
+                    {farms.length > 3 && (
+                        <p className="text-[10px] text-slate-500 pl-2">{ta('side.moreFarms', { count: farms.length - 3 })}</p>
+                    )}
+                    {!farmsLoading && farms.length === 0 && (
+                        <p className="text-xs text-slate-500 p-3 rounded-xl border border-dashed border-slate-700">
+                            {ta('side.noFarm')}
+                        </p>
+                    )}
 
                     {/* Project B: Construction (Cross-Sell Hook) */}
                     <button

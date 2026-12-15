@@ -68,7 +68,8 @@ export function SupplierAuth({ onAuth }: SupplierAuthProps) {
                     region: region.id,
                     phoneNumber: msisdn,
                     supplierCategory,
-                    approvedByAdmin: true,
+                    // Agrément accordé par un administrateur, jamais par le fournisseur lui-même.
+                    approvedByAdmin: false,
                     accountStatus: 'active',
                     gougingStrikes: 0,
                     createdAt: now,

@@ -3,7 +3,8 @@ import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase
 import { SupplierAuth } from './components/SupplierAuth';
 import { RegionSelector } from './components/RegionSelector';
 import { RegionProvider, useRegion } from './lib/region';
-import { auth } from './lib/firebase';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, db } from './lib/firebase';
 import { VoucherScanner } from './features/voucher-redeem/VoucherScanner';
 import { PriceSubmission } from './features/inventory/PriceSubmission';
 
@@ -14,6 +15,20 @@ function AppShell() {
     const [authLoading, setAuthLoading] = useState(true);
     const [activeTab, setActiveTab] = useState<Tab>('vouchers');
     const { region } = useRegion();
+    // null until the profile has loaded; vouchers can only be redeemed once an
+    // administrator has approved the supplier.
+    const [approved, setApproved] = useState<boolean | null>(null);
+
+    const uid = user?.uid ?? null;
+    useEffect(() => {
+        setApproved(null);
+        if (!uid) return;
+        return onSnapshot(
+            doc(db, 'users', uid),
+            (snap) => setApproved(snap.data()?.approvedByAdmin === true),
+            (err) => console.error('Profil fournisseur illisible :', err),
+        );
+    }, [uid]);
 
     useEffect(() => {
         const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -83,6 +98,12 @@ function AppShell() {
             </header>
 
             <main className="max-w-4xl mx-auto p-4 sm:p-6">
+                {approved === false && (
+                    <div role="status" className="mb-4 rounded-lg bg-danger-soft text-danger px-3 py-2.5 text-sm font-medium">
+                        Votre compte est en attente d’agrément par un administrateur. Vous pourrez encaisser
+                        des bons d’achat dès qu’il sera validé.
+                    </div>
+                )}
                 {activeTab === 'vouchers' && <VoucherScanner />}
                 {activeTab === 'prices' && <PriceSubmission />}
             </main>

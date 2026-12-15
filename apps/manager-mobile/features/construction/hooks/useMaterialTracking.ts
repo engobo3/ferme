@@ -1,25 +1,28 @@
 import { useState, useCallback } from 'react';
-import firestore from '@react-native-firebase/firestore';
 import functions from '@react-native-firebase/functions';
 import NetInfo from '@react-native-community/netinfo';
 import type { MaterialTrackingEvent } from '@diaspora-trust/core-logic';
+import MaterialEventQueue from '../../../services/MaterialEventQueue';
 
 interface TrackingState {
     isSubmitting: boolean;
     error: string | null;
     success: boolean;
+    /** True when the last event was saved on the device to be sent later. */
+    queued: boolean;
 }
 
 /**
  * Hook for operators to log material tracking events on-site.
  * Calls the `logMaterialEvent` Cloud Function for server-side geofence and
- * chain-of-custody validation, falling back to offline Firestore queue when disconnected.
+ * chain-of-custody validation, queued on the device and replayed through the same function when offline.
  */
 export function useMaterialTracking(materialId: string) {
     const [state, setState] = useState<TrackingState>({
         isSubmitting: false,
         error: null,
         success: false,
+        queued: false,
     });
 
     const logEvent = useCallback(async (event: {
@@ -29,7 +32,8 @@ export function useMaterialTracking(materialId: string) {
         gpsLocation?: { latitude: number; longitude: number };
         notes?: string;
     }) => {
-        setState({ isSubmitting: true, error: null, success: false });
+        setState({ isSubmitting: true, error: null, success: false, queued: false });
+        let queued = false;
 
         try {
             const net = await NetInfo.fetch();
@@ -43,37 +47,25 @@ export function useMaterialTracking(materialId: string) {
                     notes: event.notes,
                 });
             } else {
-                const trackingEvent: MaterialTrackingEvent = {
-                    date: Date.now(),
+                // Offline: the server owns material records (geofence check), so the
+                // event waits on the device and is replayed when the network returns.
+                await MaterialEventQueue.enqueue({
+                    materialId,
                     event: event.type,
-                    verifiedBy: event.verifiedBy,
                     photoUrl: event.photoUrl,
                     gpsLocation: event.gpsLocation,
                     notes: event.notes,
-                };
-
-                const nextStatus =
-                    event.type === 'installed' ? 'installed' :
-                    event.type === 'delivered-site' ? 'delivered' :
-                    event.type === 'purchased' ? 'purchased' :
-                    event.type === 'damaged' ? 'damaged' :
-                    event.type === 'missing' ? 'missing' : undefined;
-
-                const updatePayload: Record<string, unknown> = {
-                    trackingEvents: firestore.FieldValue.arrayUnion(trackingEvent),
-                    updatedAt: firestore.FieldValue.serverTimestamp(),
-                };
-                if (nextStatus) updatePayload.status = nextStatus;
-
-                await firestore().collection('materials').doc(materialId).update(updatePayload);
+                });
+                queued = true;
             }
 
-            setState({ isSubmitting: false, error: null, success: true });
+            setState({ isSubmitting: false, error: null, success: true, queued });
         } catch (err) {
             setState({
                 isSubmitting: false,
                 error: err instanceof Error ? err.message : 'Échec de l’enregistrement de l’événement',
                 success: false,
+                queued: false,
             });
         }
     }, [materialId]);

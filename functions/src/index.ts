@@ -5,6 +5,7 @@ admin.initializeApp();
 // Triggers
 export { approveAndPayTask } from './triggers/payouts';
 export { dailyFarmTaskScheduler, staleTaskCleanup } from './triggers/scheduler';
+export { reconcileHeldPayouts, resolveHeldPayout } from './triggers/reconcile';
 export { onSensorReading } from './triggers/iot-listener';
 
 // Callable Functions

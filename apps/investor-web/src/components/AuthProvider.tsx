@@ -10,17 +10,24 @@ interface AuthContext {
     role: UserRole | null;
     /** Whether a users/{uid} profile document exists for the signed-in user. */
     hasProfile: boolean;
+    /** True while a self-registered account waits for an administrator to activate it. */
+    pendingApproval: boolean;
+    /** True when an administrator has suspended the account. */
+    suspended: boolean;
     loading: boolean;
     /** Set when the profile could not be read (e.g. permission denied, offline). */
     error: Error | null;
 }
 
-const AuthCtx = createContext<AuthContext>({ user: null, role: null, hasProfile: false, loading: true, error: null });
+const AuthCtx = createContext<AuthContext>({
+    user: null, role: null, hasProfile: false, pendingApproval: false, suspended: false, loading: true, error: null,
+});
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<User | null>(null);
     const [role, setRole] = useState<UserRole | null>(null);
     const [hasProfile, setHasProfile] = useState(false);
+    const [accountStatus, setAccountStatus] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
 
@@ -37,6 +44,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 // Never expose a previous account's role while this one resolves.
                 setRole(null);
                 setHasProfile(false);
+                setAccountStatus(null);
                 setLoading(true);
                 // Use onSnapshot instead of getDoc so we pick up the user doc
                 // even if it's created after auth (e.g. during sign-up race)
@@ -46,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                         const r = snap.data()?.role as UserRole | undefined;
                         setRole(r ?? null);
                         setHasProfile(snap.exists());
+                        setAccountStatus((snap.data()?.accountStatus as string | undefined) ?? null);
                         setError(null);
                         setLoading(false);
                     },
@@ -54,6 +63,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                         console.error('Profile listener failed:', err);
                         setRole(null);
                         setHasProfile(false);
+                        setAccountStatus(null);
                         setError(err);
                         setLoading(false);
                     },
@@ -61,6 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             } else {
                 setRole(null);
                 setHasProfile(false);
+                setAccountStatus(null);
                 setLoading(false);
             }
         });
@@ -71,7 +82,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
     }, []);
 
-    return <AuthCtx.Provider value={{ user, role, hasProfile, loading, error }}>{children}</AuthCtx.Provider>;
+    const value: AuthContext = {
+        user, role, hasProfile, loading, error,
+        pendingApproval: accountStatus === 'pending',
+        suspended: accountStatus === 'suspended',
+    };
+    return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>;
 }
 
 export function useAuth() {

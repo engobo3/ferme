@@ -63,7 +63,7 @@ export function ProjectCostSummary() {
                     const data = d.data();
                     return {
                         id: d.id,
-                        projectId: data.projectId || 'ferme-kikwit',
+                        projectId: data.projectId || '',
                         name: data.name || 'Matériau',
                         category: (data.category || 'cement') as MaterialCategory,
                         quantity: Number(data.quantity || 0),

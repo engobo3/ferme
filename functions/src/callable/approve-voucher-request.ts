@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { balanceIn, homeCurrency, isAccountActive, walletUpdate } from "../utils/wallet";
 
 /**
  * approveVoucherRequest
@@ -45,6 +46,10 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
             );
         }
 
+        if (!isAccountActive(userData)) {
+            throw new functions.https.HttpsError("permission-denied", "This account is not active.");
+        }
+
         if (!requestDoc.exists) {
             throw new functions.https.HttpsError("not-found", "Voucher request not found.");
         }
@@ -54,6 +59,20 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
                 "failed-precondition",
                 `Voucher request is already ${reqData.status}.`
             );
+        }
+
+        // A funder reviews requests for their own farm only; admins review any.
+        const requestFarmId = typeof reqData.farmId === "string" ? reqData.farmId : "";
+        if (userData.role !== "admin") {
+            const farmDoc = requestFarmId
+                ? await transaction.get(db.collection("farms").doc(requestFarmId))
+                : null;
+            if (!farmDoc || !farmDoc.exists || farmDoc.data()!.ownerId !== userId) {
+                throw new functions.https.HttpsError(
+                    "permission-denied",
+                    "This request belongs to a farm you do not own."
+                );
+            }
         }
 
         const now = Date.now();
@@ -76,7 +95,8 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
             throw new functions.https.HttpsError("invalid-argument", "Invalid voucher amount.");
         }
 
-        const currentBalance = Number(userData.availableBalance) || 0;
+        const currency = String(reqData.currency || homeCurrency(userData)).toUpperCase();
+        const currentBalance = balanceIn(userData, currency);
         if (currentBalance < amount) {
             throw new functions.https.HttpsError(
                 "resource-exhausted",
@@ -93,11 +113,9 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
         if (existingVoucher.exists) {
             throw new functions.https.HttpsError("aborted", "Voucher code collision, please retry.");
         }
-        const currency = reqData.currency || (userData.region === "cotonou" ? "XOF" : "CDF");
-
         const voucherPayload = {
             id: voucherId,
-            farmId: reqData.farmId || "ferme-kikwit",
+            farmId: requestFarmId || null,
             issuedTo: reqData.requestedBy,
             issuedBy: userId,
             amount,
@@ -120,8 +138,7 @@ export const approveVoucherRequest = functions.https.onCall(async (data, context
         transaction.set(voucherRef, voucherPayload);
 
         transaction.update(userRef, {
-            availableBalance: currentBalance - amount,
-            totalInvested: (Number(userData.totalInvested) || 0) + amount,
+            ...walletUpdate(userData, currency, amount, "spend"),
             updatedAt: now,
         });
 

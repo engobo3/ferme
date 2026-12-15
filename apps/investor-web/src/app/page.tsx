@@ -12,6 +12,7 @@ import LegalTools from '../components/LegalTools';
 import Watchtower from '../features/live-cam-feed/Watchtower';
 import ApprovalQueue from '../features/approvals/ApprovalQueue';
 import ConstructionDashboard from '../features/construction/ConstructionDashboard';
+import AdminPanel from '../features/admin/AdminPanel';
 import SmartYieldPredictor from '../features/financial-reports/SmartYieldPredictor';
 import { useAppT } from '../lib/i18n';
 
@@ -19,10 +20,10 @@ import { useAppT } from '../lib/i18n';
 const PROFILE_GRACE_MS = 3000;
 
 export default function Dashboard() {
-    const { user, role, hasProfile, loading, error } = useAuth();
+    const { user, role, hasProfile, pendingApproval, suspended, loading, error } = useAuth();
     const { t } = useI18n();
     const [auditMode, setAuditMode] = useState(false);
-    const [activeTab, setActiveTab] = useState<'overview' | 'watchtower' | 'approvals' | 'construction' | 'legal'>('overview');
+    const [activeTab, setActiveTab] = useState<'overview' | 'watchtower' | 'approvals' | 'construction' | 'legal' | 'admin'>('overview');
     const { ta } = useAppT();
 
     // Sign-up writes users/{uid} a moment after auth resolves. Give a
@@ -60,7 +61,12 @@ export default function Dashboard() {
         return <AccessUnavailable email={user.email} reason="notInvestor" />;
     }
 
+    // The rules give a pending or suspended account no privileges; say so plainly.
+    if (pendingApproval) return <AccessUnavailable email={user.email} reason="pending" />;
+    if (suspended) return <AccessUnavailable email={user.email} reason="suspended" />;
+
     const userId = user.uid;
+    const isAdmin = role === 'admin';
 
     return (
         <div className="flex h-screen bg-slate-50 overscroll-none">
@@ -78,6 +84,7 @@ export default function Dashboard() {
                         {activeTab === 'approvals' && ta('dash.approvalsTitle')}
                         {activeTab === 'construction' && ta('dash.constructionTitle')}
                         {activeTab === 'legal' && ta('dash.legalTitle')}
+                        {activeTab === 'admin' && ta('admin.title')}
                     </h2>
                     <div className="flex items-center gap-4">
                         <StatusBadge label={ta('dash.starlinkHub')} status="online" />
@@ -119,6 +126,7 @@ export default function Dashboard() {
                     {activeTab === 'approvals' && <ApprovalQueue />}
                     {activeTab === 'construction' && <ConstructionDashboard />}
                     {activeTab === 'legal' && <LegalTools userId={userId} />}
+                    {activeTab === 'admin' && isAdmin && <AdminPanel />}
                 </div>
             </main>
         </div>
@@ -128,14 +136,18 @@ export default function Dashboard() {
 // Sub-Components
 
 /** Shown to signed-in accounts that may not use the investor dashboard. */
-function AccessUnavailable({ email, reason }: { email: string | null; reason: 'noProfile' | 'notInvestor' | 'error' }) {
+function AccessUnavailable({ email, reason }: { email: string | null; reason: 'noProfile' | 'notInvestor' | 'error' | 'pending' | 'suspended' }) {
     const { t } = useI18n();
     const { ta } = useAppT();
     const message = reason === 'noProfile'
         ? ta('auth.noProfile')
         : reason === 'notInvestor'
             ? ta('auth.notInvestor')
-            : ta('auth.profileError');
+            : reason === 'pending'
+                ? ta('auth.pendingApproval')
+                : reason === 'suspended'
+                    ? ta('auth.suspended')
+                    : ta('auth.profileError');
     return (
         <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
             <div className="w-full max-w-md">
@@ -144,7 +156,9 @@ function AccessUnavailable({ email, reason }: { email: string | null; reason: 'n
                 </div>
                 <div className="bg-slate-800 rounded-2xl p-8 border border-slate-700 shadow-xl text-center">
                     <div className="w-12 h-12 bg-gradient-to-br from-primary-bright to-primary-dark rounded-xl flex items-center justify-center text-white font-bold text-xl mx-auto mb-4">D</div>
-                    <h1 className="text-xl font-bold text-white">{ta('auth.accessTitle')}</h1>
+                    <h1 className="text-xl font-bold text-white">
+                        {reason === 'pending' ? ta('auth.pendingTitle') : ta('auth.accessTitle')}
+                    </h1>
                     {email && (
                         <p className="text-sm text-primary-bright font-medium mt-1 break-all">{ta('auth.signedInAs', { email })}</p>
                     )}

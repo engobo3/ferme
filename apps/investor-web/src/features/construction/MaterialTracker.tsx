@@ -6,10 +6,11 @@ import { validateMaterialChainOfCustody, formatMoney } from '@diaspora-trust/cor
 import { useI18n } from '@diaspora-trust/shared-ui';
 import { db } from '../../lib/firebase';
 import { useAppT } from '../../lib/i18n';
+import { useFarms } from '../../lib/useFarms';
 
 export const DEFAULT_MATERIALS: Material[] = [
     {
-        id: 'm1', projectId: 'ferme-kikwit', name: 'Ciment CimGabon 50kg', category: 'cement',
+        id: 'm1', projectId: 'demo', name: 'Ciment CimGabon 50kg', category: 'cement',
         quantity: 100, unit: 'sacs', unitPriceSubmitted: 6500, unitPriceBenchmark: 5500,
         status: 'delivered', trackingEvents: [
             { date: Date.now() - 5 * 86400000, event: 'purchased', verifiedBy: 'Fournisseur Central', photoUrl: undefined, gpsLocation: { latitude: -4.325, longitude: 15.322 } },
@@ -18,7 +19,7 @@ export const DEFAULT_MATERIALS: Material[] = [
         ],
     },
     {
-        id: 'm2', projectId: 'ferme-kikwit', name: 'Parpaings 15x20x40', category: 'blocks',
+        id: 'm2', projectId: 'demo', name: 'Parpaings 15x20x40', category: 'blocks',
         quantity: 2000, unit: 'pièces', unitPriceSubmitted: 350, unitPriceBenchmark: 300,
         status: 'installed', trackingEvents: [
             { date: Date.now() - 10 * 86400000, event: 'purchased', verifiedBy: 'Briqueterie Nsele' },
@@ -28,14 +29,14 @@ export const DEFAULT_MATERIALS: Material[] = [
         ],
     },
     {
-        id: 'm3', projectId: 'ferme-kikwit', name: 'Fer à béton 12 mm', category: 'rebar',
+        id: 'm3', projectId: 'demo', name: 'Fer à béton 12 mm', category: 'rebar',
         quantity: 50, unit: 'barres', unitPriceSubmitted: 8500, unitPriceBenchmark: 7000,
         status: 'purchased', trackingEvents: [
             { date: Date.now() - 1 * 86400000, event: 'purchased', verifiedBy: 'Quincaillerie Maputo' },
         ],
     },
     {
-        id: 'm4', projectId: 'ferme-kikwit', name: 'Tôle bac alu 3 m', category: 'roofing',
+        id: 'm4', projectId: 'demo', name: 'Tôle bac alu 3 m', category: 'roofing',
         quantity: 40, unit: 'feuilles', unitPriceSubmitted: 12000,
         status: 'quoted', trackingEvents: [],
     },
@@ -76,6 +77,9 @@ export function MaterialTracker() {
     const [unit, setUnit] = useState('sacs');
     const [unitPrice, setUnitPrice] = useState('');
     const [saving, setSaving] = useState(false);
+    const { farms } = useFarms();
+    const [farmId, setFarmId] = useState('');
+    const selectedFarm = farms.find(f => f.id === farmId) ?? farms[0];
 
     useEffect(() => {
         const unsub = onSnapshot(
@@ -93,7 +97,7 @@ export function MaterialTracker() {
                     const data = d.data();
                     return {
                         id: d.id,
-                        projectId: data.projectId || 'ferme-kikwit',
+                        projectId: data.projectId || '',
                         name: data.name || 'Matériau',
                         category: (data.category || 'cement') as MaterialCategory,
                         quantity: Number(data.quantity || 0),
@@ -118,17 +122,17 @@ export function MaterialTracker() {
 
     const handleAddMaterial = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!name.trim() || !quantity || !unitPrice) return;
+        if (!name.trim() || !quantity || !unitPrice || !selectedFarm) return;
         setSaving(true);
         try {
             await addDoc(collection(db, 'materials'), {
-                projectId: 'ferme-kikwit',
+                projectId: selectedFarm.id,
                 name: name.trim(),
                 category,
                 quantity: Number(quantity),
                 unit: unit.trim() || 'sacs',
                 unitPriceSubmitted: Number(unitPrice),
-                currency: 'CDF',
+                currency: selectedFarm.region === 'cotonou' ? 'XOF' : 'CDF',
                 status: 'quoted',
                 trackingEvents: [],
                 createdAt: Date.now(),
@@ -177,6 +181,18 @@ export function MaterialTracker() {
             {/* Add Material Form */}
             {showAddForm && (
                 <form onSubmit={handleAddMaterial} className="bg-white rounded-xl p-4 border border-construction-soft shadow-sm grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                    <div className="md:col-span-5">
+                        <label className="block text-xs font-medium text-gray-600 mb-1">{ta('appr.taskFarmLabel')}</label>
+                        <select
+                            value={selectedFarm?.id ?? ''}
+                            onChange={e => setFarmId(e.target.value)}
+                            disabled={farms.length === 0}
+                            className="w-full max-w-xs px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                        >
+                            {farms.length === 0 && <option value="">{ta('appr.noFarmOption')}</option>}
+                            {farms.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                        </select>
+                    </div>
                     <div className="md:col-span-2">
                         <label className="block text-xs font-medium text-gray-600 mb-1">{ta('const.materialNameLabel')}</label>
                         <input

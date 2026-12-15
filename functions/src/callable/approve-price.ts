@@ -1,5 +1,6 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { isAccountActive } from "../utils/wallet";
 
 /**
  * approveSupplierPrice
@@ -27,7 +28,7 @@ export const approveSupplierPrice = functions.https.onCall(async (data, context)
         throw new functions.https.HttpsError("not-found", "User not found.");
     }
     const userRole = userDoc.data()?.role;
-    if (userRole !== 'admin' && userRole !== 'funder') {
+    if ((userRole !== 'admin' && userRole !== 'funder') || !isAccountActive(userDoc.data())) {
         throw new functions.https.HttpsError("permission-denied", "Only admins and funders can approve prices.");
     }
 

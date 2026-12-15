@@ -1,5 +1,6 @@
 import * as functions from "firebase-functions";
 import * as admin from "firebase-admin";
+import { isAccountActive } from "../utils/wallet";
 
 /**
  * logMaterialEvent
@@ -45,7 +46,7 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
     // Only site staff and investors log chain-of-custody events (not suppliers).
     const callerDoc = await db.collection("users").doc(userId).get();
     const callerRole = callerDoc.data()?.role;
-    if (!['operator', 'admin', 'funder'].includes(callerRole)) {
+    if (!['operator', 'admin', 'funder'].includes(callerRole) || !isAccountActive(callerDoc.data())) {
         throw new functions.https.HttpsError("permission-denied", "You are not allowed to log material events.");
     }
 
@@ -114,9 +115,19 @@ export const logMaterialEvent = functions.https.onCall(async (data, context) => 
 
     const now = Date.now();
 
+    // Events captured offline are replayed later: keep the moment they happened
+    // (bounded, so a wrong phone clock cannot back- or forward-date the record).
+    const claimed = Number(data?.occurredAt);
+    const MAX_OFFLINE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+    const queuedOffline = Number.isFinite(claimed) && claimed > 0
+        && claimed <= now + 5 * 60 * 1000 && claimed >= now - MAX_OFFLINE_AGE_MS
+        && now - claimed > 60 * 1000;
+
     // Record the tracking event
     const trackingEvent = {
-        date: now,
+        date: queuedOffline ? Math.min(claimed, now) : now,
+        queuedOffline,
+        syncedAt: now,
         event,
         verifiedBy: userId,
         gpsLocation: { latitude: gpsLatitude, longitude: gpsLongitude },

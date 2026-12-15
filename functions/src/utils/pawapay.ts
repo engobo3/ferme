@@ -142,6 +142,64 @@ export function resolveCorrespondentAndCountry(
 }
 
 /**
+ * What the provider says about a payout we sent earlier:
+ * - `completed`:   delivered to the recipient.
+ * - `failed`:      definitively not delivered.
+ * - `in_flight`:   accepted and still being processed.
+ * - `not_found`:   the provider has no record of it (it was never accepted).
+ * - `unavailable`: we could not ask (no live token, network error, odd reply).
+ */
+export type PayoutStatusVerdict = "completed" | "failed" | "in_flight" | "not_found" | "unavailable";
+
+export interface PayoutStatusResult {
+    verdict: PayoutStatusVerdict;
+    message: string;
+}
+
+/** Ask PawaPay for the current status of a payout (GET /payouts/{payoutId}). */
+export async function checkPayoutStatus(payoutId: string): Promise<PayoutStatusResult> {
+    if (!isLivePayoutMode()) {
+        return { verdict: "unavailable", message: "No live payment provider is configured." };
+    }
+    try {
+        const response = await axios.get(`${PAWAPAY_API_URL}/payouts/${encodeURIComponent(payoutId)}`, {
+            headers: { Authorization: `Bearer ${PAWAPAY_AUTH_TOKEN}` },
+            timeout: 15000,
+        });
+        const body = response.data;
+        const record = Array.isArray(body) ? body[0] : body;
+        if (Array.isArray(body) && body.length === 0) {
+            return { verdict: "not_found", message: "The payment provider has no record of this payout." };
+        }
+        const providerStatus = String(record?.status || "").toUpperCase();
+        if (providerStatus === "COMPLETED") {
+            return { verdict: "completed", message: "The payment provider confirms the payout was delivered." };
+        }
+        if (providerStatus === "FAILED" || providerStatus === "REJECTED") {
+            const why = record?.failureReason?.failureMessage
+                || record?.failureReason?.failureCode
+                || record?.rejectionReason?.rejectionMessage
+                || "no reason given";
+            return { verdict: "failed", message: `The payment provider reports the payout failed: ${why}` };
+        }
+        if (["ACCEPTED", "ENQUEUED", "SUBMITTED", "PROCESSING"].includes(providerStatus)) {
+            return { verdict: "in_flight", message: "The payout is still being processed by the provider." };
+        }
+        return {
+            verdict: "unavailable",
+            message: `Payment provider replied with status "${providerStatus || "unknown"}".`,
+        };
+    } catch (error) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        console.error("PawaPay status check failed:", status ?? (error as Error)?.message);
+        if (status === 404) {
+            return { verdict: "not_found", message: "The payment provider has no record of this payout." };
+        }
+        return { verdict: "unavailable", message: "Could not reach the payment provider." };
+    }
+}
+
+/**
  * Send a payout via the PawaPay mobile money API.
  * Uses a live HTTP call when PAWAPAY_AUTH_TOKEN is configured; otherwise it
  * simulates the payout (result.simulated === true) and sends nothing.
