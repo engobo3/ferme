@@ -4,10 +4,14 @@ import { View, Text, StyleSheet, TouchableOpacity, Alert, TextInput } from 'reac
 import { Camera, useCameraDevice, useCameraPermission, useMicrophonePermission, VideoFile } from 'react-native-vision-camera';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import firestore from '@react-native-firebase/firestore';
 import auth from '@react-native-firebase/auth';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { mediaQueue } from '../services/MediaQueueService';
+import { resolveActiveTask, activeTaskMessage } from '../services/activeTask';
+import { getEvidenceLocation } from '../services/location';
+
+/** A witness statement shorter than this cannot say anything useful. */
+const MIN_SECONDS = 3;
 
 export default function RecordWitnessScreen() {
     const { taskId: routeTaskId } = useLocalSearchParams<{ taskId?: string }>();
@@ -23,6 +27,9 @@ export default function RecordWitnessScreen() {
     const [isRecording, setIsRecording] = useState(false);
     const [videoFile, setVideoFile] = useState<VideoFile | null>(null);
     const [witnessName, setWitnessName] = useState('');
+    const [witnessRole, setWitnessRole] = useState('');
+    const [taskProblem, setTaskProblem] = useState<'none' | 'several' | 'error' | null>(null);
+    const recordingStarted = useRef(false);
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
@@ -30,17 +37,13 @@ export default function RecordWitnessScreen() {
             setResolvedTaskId(routeTaskId);
             return;
         }
-        const uid = auth().currentUser?.uid;
-        const q = uid
-            ? firestore().collection('tasks').where('assignedTo', '==', uid).where('status', '==', 'pending').limit(1)
-            : firestore().collection('tasks').where('status', '==', 'pending').limit(1);
-        q.get()
-            .then(snap => {
-                if (!snap.empty) {
-                    setResolvedTaskId(snap.docs[0].id);
-                }
-            })
-            .catch(() => {});
+        let cancelled = false;
+        resolveActiveTask().then((active) => {
+            if (cancelled) return;
+            setResolvedTaskId(active.taskId ?? undefined);
+            setTaskProblem(active.problem);
+        });
+        return () => { cancelled = true; };
     }, [routeTaskId]);
 
     useEffect(() => {
@@ -49,23 +52,44 @@ export default function RecordWitnessScreen() {
     }, [hasCamPermission, hasMicPermission, reqCam, reqMic]);
 
     const startRecording = async () => {
-        if (!cameraRef.current) return;
+        if (!cameraRef.current || recordingStarted.current) return;
+        recordingStarted.current = true;
         setIsRecording(true);
         try {
             cameraRef.current.startRecording({
-                onRecordingFinished: (video) => setVideoFile(video),
-                onRecordingError: (error) => console.error("Rec Error", error)
+                onRecordingFinished: (video) => {
+                    recordingStarted.current = false;
+                    setIsRecording(false);
+                    if (video.duration < MIN_SECONDS) {
+                        Alert.alert('Vidéo trop courte', `Maintenez le bouton au moins ${MIN_SECONDS} secondes pour que le témoin puisse s’exprimer.`);
+                        return;
+                    }
+                    setVideoFile(video);
+                },
+                onRecordingError: (error) => {
+                    console.error("Rec Error", error);
+                    recordingStarted.current = false;
+                    setIsRecording(false);
+                    Alert.alert(t('common.error'), 'L’enregistrement a échoué. Réessayez.');
+                },
             });
         } catch (e) {
             console.error("Failed to start recording", e);
+            recordingStarted.current = false;
             setIsRecording(false);
         }
     };
 
     const stopRecording = async () => {
-        if (!cameraRef.current) return;
-        await cameraRef.current.stopRecording();
-        setIsRecording(false);
+        // A quick tap releases before the camera has started: nothing to stop.
+        if (!cameraRef.current || !recordingStarted.current) return;
+        try {
+            await cameraRef.current.stopRecording();
+        } catch (e) {
+            console.warn('stopRecording:', e);
+            recordingStarted.current = false;
+            setIsRecording(false);
+        }
     };
 
     const saveEvidence = async () => {
@@ -74,12 +98,13 @@ export default function RecordWitnessScreen() {
             return;
         }
         if (!resolvedTaskId) {
-            Alert.alert('Aucune tâche active', 'Sélectionnez d’abord une tâche en attente depuis l’accueil.');
+            Alert.alert(...activeTaskMessage(taskProblem ?? 'none'));
             return;
         }
 
         setSaving(true);
         try {
+            const here = await getEvidenceLocation(8000);
             // OUTBOX PATTERN: Add to Offline Queue
             await mediaQueue.addJob({
                 localPath: videoFile.path,
@@ -89,15 +114,25 @@ export default function RecordWitnessScreen() {
                 fieldName: 'evidence',
                 metadata: {
                     witnessName: witnessName.trim(),
-                    witnessRole: 'Chef du village / Autorité',
+                    // Only what the operator actually entered: never a presumed title.
+                    witnessRole: witnessRole.trim() || null,
                     type: 'video_witness',
-                    notes: `Témoin : ${witnessName.trim()}`
+                    durationSeconds: Math.round(videoFile.duration),
+                    capturedBy: auth().currentUser?.uid ?? null,
+                    notes: `Témoin : ${witnessName.trim()}${witnessRole.trim() ? ` (${witnessRole.trim()})` : ''}`,
+                    ...(here ? {
+                        gpsLocation: { latitude: here.latitude, longitude: here.longitude },
+                        gpsAccuracyMeters: here.accuracy,
+                        gpsMocked: here.mocked,
+                    } : {}),
                 }
             });
 
             Alert.alert(
                 'Enregistré dans la file ☁️',
-                'Preuve en file d’attente. Gardez l’application OUVERTE jusqu’à ce que l’icône nuage devienne verte dans la liste des tâches.'
+                here
+                    ? 'Témoignage enregistré avec sa position. Il est envoyé dès que le réseau le permet ; gardez l’application ouverte pendant l’envoi.'
+                    : 'Témoignage enregistré SANS position GPS (signal indisponible). Il est envoyé dès que le réseau le permet.'
             );
             router.back();
         } catch (error: any) {
@@ -129,6 +164,14 @@ export default function RecordWitnessScreen() {
                         placeholderTextColor={colors.textFaint}
                         value={witnessName}
                         onChangeText={setWitnessName}
+                    />
+                    <Text style={styles.label}>Qualité du témoin (optionnel, ex : chef de village, voisin)</Text>
+                    <TextInput
+                        style={styles.input}
+                        placeholder="Saisir la qualité"
+                        placeholderTextColor={colors.textFaint}
+                        value={witnessRole}
+                        onChangeText={setWitnessRole}
                     />
 
                     <View style={styles.actionRow}>

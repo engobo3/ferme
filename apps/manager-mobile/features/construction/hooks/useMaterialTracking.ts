@@ -1,8 +1,7 @@
 import { useState, useCallback } from 'react';
-import functions from '@react-native-firebase/functions';
 import NetInfo from '@react-native-community/netinfo';
 import type { MaterialTrackingEvent } from '@diaspora-trust/core-logic';
-import MaterialEventQueue from '../../../services/MaterialEventQueue';
+import MaterialEventQueue, { sendMaterialEvent, type MaterialEventResult } from '../../../services/MaterialEventQueue';
 
 interface TrackingState {
     isSubmitting: boolean;
@@ -10,66 +9,70 @@ interface TrackingState {
     success: boolean;
     /** True when the last event was saved on the device to be sent later. */
     queued: boolean;
+    /** What the server concluded about the event's location (online only). */
+    result: MaterialEventResult | null;
+}
+
+const IDLE: TrackingState = { isSubmitting: false, error: null, success: false, queued: false, result: null };
+
+/** Errors that mean "no usable network", as opposed to a refusal by the server. */
+function isNetworkError(err: unknown): boolean {
+    const code = String((err as { code?: string })?.code ?? '');
+    return /unavailable|deadline-exceeded|network|retry-limit/.test(code);
 }
 
 /**
  * Hook for operators to log material tracking events on-site.
- * Calls the `logMaterialEvent` Cloud Function for server-side geofence and
- * chain-of-custody validation, queued on the device and replayed through the same function when offline.
+ * The `logMaterialEvent` Cloud Function owns the record (geofence and
+ * chain-of-custody checks). Without network the event waits on the device and
+ * is replayed through the same function later.
  */
 export function useMaterialTracking(materialId: string) {
-    const [state, setState] = useState<TrackingState>({
-        isSubmitting: false,
-        error: null,
-        success: false,
-        queued: false,
-    });
+    const [state, setState] = useState<TrackingState>(IDLE);
 
     const logEvent = useCallback(async (event: {
         type: MaterialTrackingEvent['event'];
-        verifiedBy: string;
-        photoUrl?: string;
+        /** Local file URI of the proof photo, if one was taken. */
+        localPhotoPath?: string;
         gpsLocation?: { latitude: number; longitude: number };
         notes?: string;
     }) => {
-        setState({ isSubmitting: true, error: null, success: false, queued: false });
-        let queued = false;
+        if (!event.gpsLocation) {
+            // The server refuses an event without a position: say so before sending.
+            setState({ ...IDLE, error: 'Capturez la position GPS avant d’enregistrer.' });
+            return;
+        }
+        setState({ ...IDLE, isSubmitting: true });
+
+        const payload = {
+            materialId,
+            event: event.type,
+            localPhotoPath: event.localPhotoPath,
+            gpsLocation: event.gpsLocation,
+            notes: event.notes,
+        };
 
         try {
             const net = await NetInfo.fetch();
-            if (net.isConnected) {
-                const logMaterialEventFn = functions().httpsCallable('logMaterialEvent');
-                await logMaterialEventFn({
-                    materialId,
-                    event: event.type,
-                    photoUrl: event.photoUrl,
-                    gpsLocation: event.gpsLocation,
-                    notes: event.notes,
-                });
-            } else {
-                // Offline: the server owns material records (geofence check), so the
-                // event waits on the device and is replayed when the network returns.
-                await MaterialEventQueue.enqueue({
-                    materialId,
-                    event: event.type,
-                    photoUrl: event.photoUrl,
-                    gpsLocation: event.gpsLocation,
-                    notes: event.notes,
-                });
-                queued = true;
+            if (net.isConnected !== false) {
+                try {
+                    const result = await sendMaterialEvent(payload);
+                    setState({ ...IDLE, success: true, result });
+                    return;
+                } catch (err) {
+                    // A weak signal often reports "connected" and then fails: queue it.
+                    if (!isNetworkError(err)) throw err;
+                }
             }
-
-            setState({ isSubmitting: false, error: null, success: true, queued });
+            await MaterialEventQueue.enqueue(payload);
+            setState({ ...IDLE, success: true, queued: true });
         } catch (err) {
             setState({
-                isSubmitting: false,
+                ...IDLE,
                 error: err instanceof Error ? err.message : 'Échec de l’enregistrement de l’événement',
-                success: false,
-                queued: false,
             });
         }
     }, [materialId]);
 
     return { ...state, logEvent };
 }
-

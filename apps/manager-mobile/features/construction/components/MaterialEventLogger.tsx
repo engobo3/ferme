@@ -49,10 +49,14 @@ export function MaterialEventLogger({ materialName, onSubmit, isSubmitting, onTa
 
     const handleSubmit = () => {
         if (!selectedType) return;
+        if (!gpsLocation) {
+            Alert.alert('Position requise', 'Capturez la position GPS : elle prouve que le matériau est bien sur le chantier.');
+            return;
+        }
         onSubmit({
             type: selectedType,
             verifiedBy: auth().currentUser?.uid || 'inconnu',
-            gpsLocation: gpsLocation ?? undefined,
+            gpsLocation,
             notes: notes.trim() || undefined,
         });
     };
@@ -82,7 +86,7 @@ export function MaterialEventLogger({ materialName, onSubmit, isSubmitting, onTa
             </View>
 
             {/* GPS Capture */}
-            <Text style={styles.label}>Position GPS</Text>
+            <Text style={styles.label}>Position GPS (obligatoire)</Text>
             <TouchableOpacity
                 style={[styles.gpsButton, gpsLocation && styles.gpsButtonCaptured]}
                 onPress={captureLocation}

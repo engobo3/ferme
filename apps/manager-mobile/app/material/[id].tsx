@@ -32,7 +32,7 @@ export default function MaterialDetailScreen() {
     const [material, setMaterial] = useState<Material | null>(null);
     const [loading, setLoading] = useState(true);
     const [photoUri, setPhotoUri] = useState<string | null>(null);
-    const { isSubmitting, error, success, logEvent } = useMaterialTracking(id);
+    const { isSubmitting, error, success, queued, result, logEvent } = useMaterialTracking(id);
 
     useEffect(() => {
         if (!id) return;
@@ -56,14 +56,21 @@ export default function MaterialDetailScreen() {
 
     useEffect(() => {
         if (success) {
-            Alert.alert('Succès', 'Événement enregistré avec succès', [
+            const [title, message] = queued
+                ? ['Enregistré sur le téléphone', 'Pas de réseau : l’événement sera envoyé automatiquement au retour de la connexion.']
+                : result?.theftRisk
+                    ? ['Position hors site', 'L’événement est enregistré, mais votre position est en dehors du chantier. Une alerte a été envoyée à l’investisseur.']
+                    : result && !result.locationVerifiable
+                        ? ['Événement enregistré', 'La position n’a pas pu être comparée au chantier (limite du site non définie).']
+                        : ['Succès', 'Événement enregistré avec succès'];
+            Alert.alert(title, message, [
                 { text: 'OK', onPress: () => router.back() },
             ]);
         }
         if (error) {
             Alert.alert('Erreur', error);
         }
-    }, [success, error, router]);
+    }, [success, error, queued, result, router]);
 
     const handleTakePhoto = async () => {
         try {
@@ -93,9 +100,11 @@ export default function MaterialDetailScreen() {
         notes?: string;
     }) => {
         await logEvent({
-            ...event,
             type: event.type as any,
-            photoUrl: photoUri ?? undefined,
+            gpsLocation: event.gpsLocation,
+            notes: event.notes,
+            // Uploaded by the hook: the server must never be handed a path on this phone.
+            localPhotoPath: photoUri ?? undefined,
         });
     };
 

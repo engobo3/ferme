@@ -6,6 +6,7 @@ import firestore from '@react-native-firebase/firestore';
 import type { Material } from '@diaspora-trust/core-logic';
 import { colors, spacing, typeScale, t } from '@diaspora-trust/shared-ui';
 import { MaterialList } from '../../features/construction/components/MaterialList';
+import { getMyFarms } from '../../services/myFarms';
 
 export default function MaterialsScreen() {
     const router = useRouter();
@@ -13,9 +14,20 @@ export default function MaterialsScreen() {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const unsubscribe = firestore()
-            .collection('materials')
-            .onSnapshot(
+        let unsubscribe: (() => void) | null = null;
+        let cancelled = false;
+
+        // Only the materials of the user's own sites (every site for an admin).
+        getMyFarms().then(({ farmIds }) => {
+            if (cancelled) return;
+            if (farmIds !== null && farmIds.length === 0) {
+                setMaterials([]);
+                setLoading(false);
+                return;
+            }
+            const base = firestore().collection('materials');
+            const q = farmIds === null ? base : base.where('projectId', 'in', farmIds.slice(0, 30));
+            unsubscribe = q.onSnapshot(
                 (snapshot) => {
                     if (snapshot) {
                         const items = snapshot.docs.map(doc => ({
@@ -31,8 +43,12 @@ export default function MaterialsScreen() {
                     setLoading(false);
                 }
             );
+        }).catch((error) => {
+            console.error('Erreur de chargement du profil :', error);
+            setLoading(false);
+        });
 
-        return () => unsubscribe();
+        return () => { cancelled = true; unsubscribe?.(); };
     }, []);
 
     const handleSelect = (material: Material) => {

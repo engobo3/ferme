@@ -129,13 +129,20 @@ service cloud.firestore {
         // 2. Operator (Farmer) Workflow
         (
           isAssignedToTask(resource.data) &&
-          
-          // IMMUTABILITY: Cannot change Financials, Assignment, or Due Date
-          request.resource.data.payoutAmount == resource.data.payoutAmount &&
-          request.resource.data.isPaid == resource.data.isPaid &&
-          request.resource.data.dueDate == resource.data.dueDate &&
-          request.resource.data.assignedTo == resource.data.assignedTo &&
-          request.resource.data.farmId == resource.data.farmId &&
+
+          // The operator may only touch the proof-of-work fields. Everything
+          // else (amount, currency, target boundary, title, assignment, farm,
+          // due date, payment state) belongs to the investor and the backend.
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'evidence', 'realityBoundary', 'geojson',
+            'calculatedAreaHa', 'submittedAt', 'updatedAt'
+          ]) &&
+
+          // A task cannot be sent to review with nothing to review.
+          (request.resource.data.status != 'in_review'
+            || resource.data.status == 'in_review'
+            || (request.resource.data.get('evidence', []) is list
+              && request.resource.data.get('evidence', []).size() > 0)) &&
 
           // STATE MACHINE:
           // A. Moving from 'pending' or 'rejected' -> 'in_review'
@@ -259,7 +266,9 @@ service cloud.firestore {
     // --- Farm Measurements ---
     match /farm_measurements/{measurementId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
+      // A measurement is signed by the account that took it.
+      allow create: if isAuthenticated()
+        && request.resource.data.verifiedBy == request.auth.uid;
       allow update, delete: if hasRole('admin');
     }
 

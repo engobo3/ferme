@@ -20,7 +20,7 @@ export default function RequestFundsScreen() {
   const [region, setRegion] = useState<RegionId>(DEFAULT_REGION_ID);
   const [profileLoading, setProfileLoading] = useState(true);
 
-  const { isSubmitting, error, success, requestVoucher } = useVoucherRequest(farmId, operatorId);
+  const { isSubmitting, error, success, queued, requestVoucher } = useVoucherRequest(farmId, operatorId);
 
   // Resolve the operator's farm and home market from their profile
   useEffect(() => {
@@ -55,14 +55,16 @@ export default function RequestFundsScreen() {
 
   useEffect(() => {
     if (success) {
-      Alert.alert(t('voucher.title'), t('voucher.submitted'), [
+      Alert.alert(t('voucher.title'), queued
+        ? 'Pas de réseau : la demande est enregistrée sur le téléphone et sera envoyée au retour de la connexion.'
+        : t('voucher.submitted'), [
         { text: 'OK', onPress: () => router.back() },
       ]);
     }
     if (error) {
       Alert.alert(t('common.error'), error);
     }
-  }, [success, error, router]);
+  }, [success, error, queued, router]);
 
   if (profileLoading) {
     return (

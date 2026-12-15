@@ -6,10 +6,11 @@ import { useResizePlugin } from 'vision-camera-resize-plugin';
 import { Worklets } from 'react-native-worklets-core';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import firestore from '@react-native-firebase/firestore';
 import auth from '@react-native-firebase/auth';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { mediaQueue } from '../services/MediaQueueService';
+import { resolveActiveTask, activeTaskMessage } from '../services/activeTask';
+import { getEvidenceLocation } from '../services/location';
 
 // Expected labels from the model (Order matters! Must match training)
 // French display names — order mirrors the model's training classes.
@@ -25,6 +26,11 @@ export default function CropScanScreen() {
     const [resolvedTaskId, setResolvedTaskId] = useState<string | undefined>(routeTaskId);
     const [model, setModel] = useState<TensorflowModel | null>(null);
     const [prediction, setPrediction] = useState<string | null>(null);
+    // Label and score (0-1) behind `prediction`, kept as data for the reviewer.
+    const [detection, setDetection] = useState<{ label: string; confidence: number } | null>(null);
+    // What the model saw at the moment the photo was taken (the live reading keeps moving).
+    const [captured, setCaptured] = useState<{ label: string; confidence: number } | null>(null);
+    const [taskProblem, setTaskProblem] = useState<'none' | 'several' | 'error' | null>(null);
     const [capturedPhoto, setCapturedPhoto] = useState<any>(null);
     const [saving, setSaving] = useState(false);
 
@@ -39,17 +45,13 @@ export default function CropScanScreen() {
             setResolvedTaskId(routeTaskId);
             return;
         }
-        const uid = auth().currentUser?.uid;
-        const q = uid
-            ? firestore().collection('tasks').where('assignedTo', '==', uid).where('status', '==', 'pending').limit(1)
-            : firestore().collection('tasks').where('status', '==', 'pending').limit(1);
-        q.get()
-            .then(snap => {
-                if (!snap.empty) {
-                    setResolvedTaskId(snap.docs[0].id);
-                }
-            })
-            .catch(() => {});
+        let cancelled = false;
+        resolveActiveTask().then((active) => {
+            if (cancelled) return;
+            setResolvedTaskId(active.taskId ?? undefined);
+            setTaskProblem(active.problem);
+        });
+        return () => { cancelled = true; };
     }, [routeTaskId]);
 
     useEffect(() => {
@@ -66,8 +68,9 @@ export default function CropScanScreen() {
         }
     }, [hasPermission, requestPermission]);
 
-    const updatePrediction = Worklets.createRunOnJS((resultString: string) => {
-        setPrediction(resultString);
+    const updatePrediction = Worklets.createRunOnJS((label: string, score: number) => {
+        setPrediction(`${label} (${(score * 100).toFixed(1)}%)`);
+        setDetection({ label, confidence: score });
     });
 
     const frameProcessor = useFrameProcessor((frame) => {
@@ -100,8 +103,7 @@ export default function CropScanScreen() {
 
                 if (maxIndex !== -1) {
                     const label = LABELS[maxIndex] || `Classe ${maxIndex}`;
-                    const confidence = (maxScore * 100).toFixed(1);
-                    updatePrediction(`${label} (${confidence}%)`);
+                    updatePrediction(label, maxScore);
                 }
             }
         } catch (e) {
@@ -115,6 +117,7 @@ export default function CropScanScreen() {
                 const photo = await cameraRef.current.takePhoto({
                     flash: 'off'
                 });
+                setCaptured(detection);
                 setCapturedPhoto(photo);
             } catch (error) {
                 console.error("Failed to take photo", error);
@@ -126,12 +129,16 @@ export default function CropScanScreen() {
     const saveEvidence = async () => {
         if (!capturedPhoto) return;
         if (!resolvedTaskId) {
-            Alert.alert('Aucune tâche active', 'Sélectionnez d’abord une tâche en attente depuis l’accueil.');
+            Alert.alert(...activeTaskMessage(taskProblem ?? 'none'));
             return;
         }
 
         setSaving(true);
         try {
+            // Where the photo was taken: without it the picture proves little.
+            const here = await getEvidenceLocation(8000);
+            const confidence = captured ? Math.round(captured.confidence * 1000) / 1000 : null;
+
             // OUTBOX PATTERN: Offline Queue
             await mediaQueue.addJob({
                 localPath: capturedPhoto.path,
@@ -142,14 +149,28 @@ export default function CropScanScreen() {
                 metadata: {
                     type: 'photo_ai_crop',
                     timestamp: Date.now(),
-                    notes: `Vérifié par IA : ${prediction || 'Inconnu'}`,
-                    aiLabel: prediction
+                    capturedBy: auth().currentUser?.uid ?? null,
+                    notes: captured
+                        ? `Analyse IA : ${captured.label} (${(captured.confidence * 100).toFixed(0)} %)`
+                        : 'Analyse IA indisponible',
+                    // Structured result for the reviewer. "Verified" only above 70 %:
+                    // a low score is a guess, not a confirmation.
+                    detectedLabel: captured?.label ?? null,
+                    confidence,
+                    aiVerified: confidence !== null && confidence >= 0.7,
+                    ...(here ? {
+                        gpsLocation: { latitude: here.latitude, longitude: here.longitude },
+                        gpsAccuracyMeters: here.accuracy,
+                        gpsMocked: here.mocked,
+                    } : {}),
                 }
             });
 
             Alert.alert(
                 'Enregistré dans la file ☁️',
-                'Vérification en file d’attente. Gardez l’application OUVERTE jusqu’à ce que l’icône nuage devienne verte dans la liste des tâches.'
+                here
+                    ? 'Photo enregistrée avec sa position. Elle est envoyée dès que le réseau le permet ; gardez l’application ouverte pendant l’envoi.'
+                    : 'Photo enregistrée SANS position GPS (signal indisponible). Elle est envoyée dès que le réseau le permet.'
             );
             router.back();
         } catch (error: any) {
@@ -168,9 +189,11 @@ export default function CropScanScreen() {
             <View style={styles.container}>
                 <Image source={{ uri: 'file://' + capturedPhoto.path }} style={styles.previewImage} />
                 <View style={styles.previewOverlay}>
-                    <Text style={styles.aiResult}>Détecté : {prediction}</Text>
+                    <Text style={styles.aiResult}>
+                        {captured ? `Détecté : ${captured.label} (${(captured.confidence * 100).toFixed(0)} %)` : 'Analyse IA indisponible'}
+                    </Text>
                     <View style={styles.actionRow}>
-                        <TouchableOpacity style={[styles.btn, styles.btnSecondary]} onPress={() => setCapturedPhoto(null)}>
+                        <TouchableOpacity style={[styles.btn, styles.btnSecondary]} onPress={() => setCapturedPhoto(null)} disabled={saving}>
                             <Text style={styles.btnTextSec}>{t('task.retakePhoto')}</Text>
                         </TouchableOpacity>
                         <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={saveEvidence} disabled={saving}>

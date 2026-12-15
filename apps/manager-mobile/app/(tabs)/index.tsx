@@ -19,17 +19,20 @@ import { Ionicons } from '@expo/vector-icons';
 import { Task, formatMoney, getRegion, isOverdue, formatDateShort, CurrencyCode } from '@diaspora-trust/core-logic';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 import { StatusBadge } from '@diaspora-trust/shared-ui/src/components/StatusBadge';
-import { mediaQueue } from '../../services/MediaQueueService';
-// Side effect: replays material events recorded offline once the network is back.
-import '../../services/MaterialEventQueue';
+import { mediaQueue, isStuck } from '../../services/MediaQueueService';
+// Importing it also starts the replay of material events recorded offline.
+import MaterialEventQueue from '../../services/MaterialEventQueue';
 
 export default function HomeScreen() {
   const router = useRouter();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState<string>('operator');
+  // null until the profile loads, so the right query runs once instead of twice.
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
+  const [stuckCount, setStuckCount] = useState(0);
+  const [loadError, setLoadError] = useState(false);
 
   const currentUser = auth().currentUser;
   const userId = currentUser?.uid;
@@ -44,10 +47,20 @@ export default function HomeScreen() {
 
   // Pending media uploads (outbox)
   useEffect(() => {
+    let mediaCount = 0;
+    let materialCount = 0;
+    const publish = () => setPendingCount(mediaCount + materialCount);
+    const refreshMaterials = () =>
+      MaterialEventQueue.pendingCount().then((n) => { materialCount = n; publish(); }).catch(() => {});
     const unsub = mediaQueue.subscribe((queue) => {
-      setPendingCount(queue.filter((j) => j.status !== 'completed').length);
+      mediaCount = queue.filter((j) => j.status !== 'completed').length;
+      setStuckCount(queue.filter(isStuck).length);
+      publish();
     });
-    return () => unsub();
+    // Material events have no change feed: re-count on a slow timer.
+    refreshMaterials();
+    const timer = setInterval(refreshMaterials, 15000);
+    return () => { unsub(); clearInterval(timer); };
   }, []);
 
   // Fetch user role
@@ -57,8 +70,8 @@ export default function HomeScreen() {
       .collection('users')
       .doc(userId)
       .onSnapshot((snap) => {
-        if (snap.exists()) setUserRole(snap.data()?.role || 'operator');
-      });
+        setUserRole((snap.exists() && snap.data()?.role) || 'operator');
+      }, () => setUserRole('operator'));
     return () => unsub();
   }, [userId]);
 
@@ -67,32 +80,61 @@ export default function HomeScreen() {
       setLoading(false);
       return;
     }
+    if (!userRole) return; // wait for the profile
 
-    // Admin/funder sees all tasks; operator sees only assigned tasks
-    let q = firestore().collection('tasks').where('assignedTo', '==', userId);
-    if (userRole === 'admin' || userRole === 'funder') {
-      q = firestore().collection('tasks');
+    const toTasks = (docs: { id: string; data: () => any }[]) =>
+      docs.map((doc) => ({ id: doc.id, ...doc.data() })) as Task[];
+    const onError = (error: unknown) => {
+      console.error('Erreur de chargement des tâches :', error);
+      setLoadError(true);
+      setLoading(false);
+    };
+
+    // Operator: the tasks assigned to them. Admin: everything.
+    if (userRole !== 'funder') {
+      const q = userRole === 'admin'
+        ? firestore().collection('tasks')
+        : firestore().collection('tasks').where('assignedTo', '==', userId);
+      return q.onSnapshot((snapshot) => {
+        if (snapshot) setTasks(toTasks(snapshot.docs));
+        setLoadError(false);
+        setLoading(false);
+      }, onError);
     }
 
-    const unsubscribe = q.onSnapshot(
-      (snapshot) => {
-        if (snapshot) {
-          const taskList = snapshot.docs.map((doc) => ({
-            id: doc.id,
-            ...doc.data(),
-          })) as Task[];
-          setTasks(taskList);
-        }
+    // Investor: only the tasks of the farms they own (same rule as the web dashboard).
+    let unsubTasks: (() => void) | null = null;
+    const unsubFarms = firestore().collection('farms').where('ownerId', '==', userId).onSnapshot((farmSnap) => {
+      unsubTasks?.();
+      unsubTasks = null;
+      const farmIds = (farmSnap?.docs ?? []).map((d) => d.id).slice(0, 30); // Firestore 'in' limit
+      if (farmIds.length === 0) {
+        setTasks([]);
         setLoading(false);
-      },
-      (error) => {
-        console.error('Erreur de chargement des tâches :', error);
+        return;
+      }
+      unsubTasks = firestore().collection('tasks').where('farmId', 'in', farmIds).onSnapshot((snapshot) => {
+        if (snapshot) setTasks(toTasks(snapshot.docs));
+        setLoadError(false);
         setLoading(false);
-      },
-    );
-
-    return () => unsubscribe();
+      }, onError);
+    }, onError);
+    return () => { unsubFarms(); unsubTasks?.(); };
   }, [userId, userRole]);
+
+  // What needs the user's attention first, then the nearest deadline.
+  const sortedTasks = React.useMemo(() => {
+    const isReviewer = userRole === 'admin' || userRole === 'funder';
+    const rank = (task: Task) => {
+      const actionable = isReviewer
+        ? task.status === 'in_review'
+        : task.status === 'rejected' || task.status === 'pending';
+      if (actionable) return task.status === 'rejected' ? 0 : 1;
+      return task.status === 'completed' ? 3 : 2;
+    };
+    return [...tasks].sort((a, b) =>
+      rank(a) - rank(b) || (Number(a.dueDate) || Infinity) - (Number(b.dueDate) || Infinity));
+  }, [tasks, userRole]);
 
   const renderTaskItem = ({ item }: { item: Task }) => {
     const overdue = item.status !== 'completed' && !!item.dueDate && isOverdue(item.dueDate);
@@ -133,6 +175,9 @@ export default function HomeScreen() {
   };
 
   const showSyncBanner = !isConnected || pendingCount > 0;
+  const pendingLabel = stuckCount > 0
+    ? `${stuckCount} preuve(s) non envoyée(s) — ouvrez la tâche pour réessayer`
+    : t('common.pendingSync', undefined, { count: pendingCount });
 
   return (
     <SafeAreaView style={styles.container}>
@@ -153,7 +198,9 @@ export default function HomeScreen() {
             color={!isConnected ? colors.danger : colors.warning}
           />
           <Text style={[styles.syncBannerText, { color: !isConnected ? colors.danger : palette.amber700 }]}>
-            {!isConnected ? t('common.offline') : t('common.pendingSync', undefined, { count: pendingCount })}
+            {!isConnected
+              ? (pendingCount > 0 ? `${t('common.offline')} — ${pendingLabel}` : t('common.offline'))
+              : pendingLabel}
           </Text>
         </View>
       )}
@@ -164,12 +211,14 @@ export default function HomeScreen() {
         </View>
       ) : tasks.length === 0 ? (
         <View style={styles.center}>
-          <Ionicons name="leaf-outline" size={64} color={colors.textFaint} />
-          <Text style={styles.emptyText}>{t('task.noTasks')}</Text>
+          <Ionicons name={loadError ? 'alert-circle-outline' : 'leaf-outline'} size={64} color={colors.textFaint} />
+          <Text style={styles.emptyText}>
+            {loadError ? 'Impossible de charger les tâches. Vérifiez votre connexion.' : t('task.noTasks')}
+          </Text>
         </View>
       ) : (
         <FlatList
-          data={tasks}
+          data={sortedTasks}
           renderItem={renderTaskItem}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}

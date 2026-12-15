@@ -19,7 +19,7 @@ export function ClockInButton({ isOnSite, isChecking, onPress }: ClockInButtonPr
                 <ActivityIndicator color={colors.onDark} />
             ) : (
                 <Text style={styles.text}>
-                    {isOnSite ? `${t('tools.clockIn')} (${t('tools.onSite').toLowerCase()})` : 'Vérifier ma position'}
+                    {isOnSite ? 'Présence enregistrée ✓ — pointer à nouveau' : t('tools.clockIn')}
                 </Text>
             )}
         </TouchableOpacity>

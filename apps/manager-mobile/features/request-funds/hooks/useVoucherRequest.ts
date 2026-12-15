@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import firestore from '@react-native-firebase/firestore';
-import type { Voucher, SupplierCategory } from '@diaspora-trust/core-logic';
+import type { SupplierCategory } from '@diaspora-trust/core-logic';
+import { settleWrite } from '../../../services/firestoreWrite';
 
 interface VoucherRequestState {
     isSubmitting: boolean;
     error: string | null;
     success: boolean;
+    /** True when the request is saved on the phone and will be sent later. */
+    queued?: boolean;
 }
 
 /**
@@ -36,7 +39,7 @@ export function useVoucherRequest(farmId: string, operatorId: string) {
         setState({ isSubmitting: true, error: null, success: false });
 
         try {
-            await firestore().collection('voucher_requests').add({
+            const outcome = await settleWrite(firestore().collection('voucher_requests').add({
                 farmId,
                 requestedBy: operatorId,
                 amount: params.amount,
@@ -45,13 +48,14 @@ export function useVoucherRequest(farmId: string, operatorId: string) {
                 restrictedTo: params.restrictedTo,
                 status: 'pending_approval',
                 createdAt: firestore.FieldValue.serverTimestamp(),
-            });
+                requestedAtDevice: Date.now(),
+            }));
 
-            setState({ isSubmitting: false, error: null, success: true });
+            setState({ isSubmitting: false, error: null, success: true, queued: outcome === 'queued' });
         } catch (err) {
             setState({
                 isSubmitting: false,
-                error: err instanceof Error ? err.message : 'Request failed',
+                error: err instanceof Error ? err.message : 'Échec de l’envoi de la demande',
                 success: false,
             });
         }

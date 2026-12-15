@@ -9,6 +9,12 @@ import auth from '@react-native-firebase/auth';
 import { Ionicons } from '@expo/vector-icons';
 import { Task } from '@diaspora-trust/core-logic';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET } from '@diaspora-trust/shared-ui';
+import { settleWrite } from '../services/firestoreWrite';
+
+/** GPS fixes vaguer than this are not recorded as boundary points. */
+const MAX_POINT_ACCURACY_M = 20;
+/** How close to a predefined corner the operator must stand to confirm it. */
+const CORNER_RADIUS_M = 20;
 
 interface Coordinate {
     latitude: number;
@@ -27,6 +33,12 @@ export default function WalkToMeasureScreen() {
     const [userLocation, setUserLocation] = useState<Coordinate | null>(null);
     const [mode, setMode] = useState<Mode>('tracking');
     const [targetBoundary, setTargetBoundary] = useState<Coordinate[]>([]);
+    const [taskFarmId, setTaskFarmId] = useState<string | null>(null);
+    // Latest GPS accuracy (m) and whether any fix came from a mock-location app.
+    const [accuracy, setAccuracy] = useState<number | null>(null);
+    const mockedSeen = useRef(false);
+    // Hybrid mode: where the operator actually stood at each predefined corner.
+    const [verifiedCorners, setVerifiedCorners] = useState<Record<number, Coordinate>>({});
 
     const mapRef = useRef<MapView>(null);
     const locationSubscription = useRef<Location.LocationSubscription | null>(null);
@@ -41,13 +53,14 @@ export default function WalkToMeasureScreen() {
         firestore().collection('tasks').doc(taskId as string).get().then(doc => {
             if (doc.exists()) {
                 const data = doc.data() as Task;
+                setTaskFarmId(typeof data.farmId === 'string' ? data.farmId : null);
                 if (data.targetBoundary && data.targetBoundary.length > 2) {
                     setTargetBoundary(data.targetBoundary);
                     setMode('hybrid'); // Auto-switch if ghost polygon exists
-                    Alert.alert('Mode hybride', 'Une limite a été prédéfinie. Marchez jusqu’à un coin pour la vérifier.');
+                    Alert.alert('Mode hybride', 'Une limite a été prédéfinie. Rendez-vous à chaque coin pour la vérifier.');
                 }
             }
-        });
+        }).catch((err) => console.warn('Tâche illisible :', err));
     }, [taskId]);
 
     useEffect(() => {
@@ -84,8 +97,13 @@ export default function WalkToMeasureScreen() {
                         longitude: loc.coords.longitude,
                     };
                     setUserLocation(newCoord);
+                    const acc = typeof loc.coords.accuracy === 'number' ? loc.coords.accuracy : null;
+                    setAccuracy(acc);
+                    if (loc.mocked) mockedSeen.current = true;
 
-                    if (isMeasuringRef.current && modeRef.current === 'tracking') {
+                    // A vague fix would draw a boundary that is not where the operator walked.
+                    const precise = acc === null || acc <= MAX_POINT_ACCURACY_M;
+                    if (isMeasuringRef.current && modeRef.current === 'tracking' && precise && !loc.mocked) {
                         setCoordinates((prev) => [...prev, newCoord]);
                     }
                 }
@@ -101,22 +119,42 @@ export default function WalkToMeasureScreen() {
 
     const startMeasuring = async () => {
         if (!hasPermission) return;
+        mockedSeen.current = false;
         setIsMeasuring(true);
         setCoordinates([]);
         setCurrentArea(null);
     };
 
     const stopMeasuring = () => {
-        setIsMeasuring(false);
-        if (coordinates.length < 3) {
-            Alert.alert('Erreur', 'Pas assez de points. Il en faut au moins 3.');
+        const distinct = new Set(coordinates.map(c => `${c.latitude.toFixed(6)},${c.longitude.toFixed(6)}`));
+        if (distinct.size < 3) {
+            // Keep measuring: stopping here would throw away the points already taken.
+            Alert.alert('Pas assez de points', 'Il faut au moins 3 points distincts. Continuez le tour du terrain.');
             return;
         }
-        calculateArea();
+        setIsMeasuring(false);
+        const area = calculateArea();
+        if (area === null) {
+            Alert.alert('Mesure invalide', 'Le tracé ne forme pas une surface. Recommencez le tour du terrain.');
+            setCurrentArea(null);
+            setCoordinates([]);
+        }
+    };
+
+    const preciseEnough = () => {
+        if (mockedSeen.current) {
+            Alert.alert('Position simulée', 'Une application de fausse position est active. Désactivez-la pour mesurer.');
+            return false;
+        }
+        if (accuracy !== null && accuracy > MAX_POINT_ACCURACY_M) {
+            Alert.alert('Signal GPS imprécis', `Précision actuelle : ± ${Math.round(accuracy)} m. Attendez un meilleur signal (± ${MAX_POINT_ACCURACY_M} m ou mieux).`);
+            return false;
+        }
+        return true;
     };
 
     const dropPin = () => {
-        if (!userLocation) return;
+        if (!userLocation || !preciseEnough()) return;
         setCoordinates(prev => [...prev, userLocation]);
     };
 
@@ -124,7 +162,16 @@ export default function WalkToMeasureScreen() {
         setCoordinates(prev => prev.slice(0, -1));
     };
 
-    const calculateArea = (coordsToUse = coordinates): number => {
+    const calculateArea = (coordsToUse = coordinates): number | null => {
+        try {
+            return computeArea(coordsToUse);
+        } catch (err) {
+            console.warn('Surface incalculable :', err);
+            return null;
+        }
+    };
+
+    const computeArea = (coordsToUse: Coordinate[]): number => {
         // Close the polygon
         const closedCoords = [...coordsToUse];
         if (
@@ -144,30 +191,45 @@ export default function WalkToMeasureScreen() {
         return areaHectares;
     };
 
+    // Hybrid mode: the predefined boundary is only confirmed once the operator
+    // has stood at EVERY corner. What gets saved is where they actually stood,
+    // so the dashboard can compare the plan with the ground.
     const verifyLocationMatch = () => {
-        if (!userLocation || targetBoundary.length === 0) return;
+        if (!userLocation || targetBoundary.length === 0 || !preciseEnough()) return;
 
-        // Check if user is within 20m of ANY target corner
         const userPoint = turf.point([userLocation.longitude, userLocation.latitude]);
-        let matched = false;
+        let nearest = -1;
+        let nearestDistance = Infinity;
+        targetBoundary.forEach((target, i) => {
+            const d = turf.distance(userPoint, turf.point([target.longitude, target.latitude]), { units: 'meters' });
+            if (d < nearestDistance) { nearestDistance = d; nearest = i; }
+        });
 
-        for (const target of targetBoundary) {
-            const targetPoint = turf.point([target.longitude, target.latitude]);
-            const distance = turf.distance(userPoint, targetPoint, { units: 'meters' });
-            if (distance <= 20) {
-                matched = true;
-                break;
-            }
+        if (nearest === -1 || nearestDistance > CORNER_RADIUS_M) {
+            Alert.alert(
+                'Vérification échouée',
+                `Le coin le plus proche est à ${Math.round(nearestDistance)} m. Approchez-vous à moins de ${CORNER_RADIUS_M} m d’un repère bleu.`,
+            );
+            return;
         }
 
-        if (matched) {
-            Alert.alert('Succès', 'Position vérifiée ! Vous êtes à un coin valide.');
-            setCoordinates(targetBoundary);
-            const computedArea = calculateArea(targetBoundary);
-            saveMeasurement(true, targetBoundary, computedArea);
-        } else {
-            Alert.alert('Vérification échouée', 'Vous n’êtes pas assez proche d’un coin de la limite désignée.');
+        const next = { ...verifiedCorners, [nearest]: userLocation };
+        setVerifiedCorners(next);
+        const done = Object.keys(next).length;
+        if (done < targetBoundary.length) {
+            Alert.alert('Coin vérifié', `Coin ${nearest + 1} confirmé (${done}/${targetBoundary.length}). Rendez-vous au coin suivant.`);
+            return;
         }
+
+        const walked = targetBoundary.map((_, i) => next[i]);
+        const computedArea = calculateArea(walked);
+        if (computedArea === null) {
+            Alert.alert('Mesure invalide', 'Les positions relevées ne forment pas une surface. Recommencez la vérification.');
+            setVerifiedCorners({});
+            return;
+        }
+        setCoordinates(walked);
+        saveMeasurement(false, walked, computedArea);
     };
 
     const saveMeasurement = async (
@@ -181,18 +243,29 @@ export default function WalkToMeasureScreen() {
         if (!instant && (areaToSave === null || coordsToSave.length === 0)) return;
         if (coordsToSave.length === 0) return;
 
+        const user = auth().currentUser;
+        if (!user) {
+            Alert.alert('Erreur', 'Session expirée. Reconnectez-vous.');
+            return;
+        }
+
         setSaving(true);
         try {
+            const now = Date.now();
             const measurementData = {
-                measuredAt: new Date().toISOString(),
+                measuredAt: now,
                 areaHectares: areaToSave,
                 coordinates: coordsToSave,
                 type: mode === 'hybrid' ? 'hybrid-verification' : 'walk-verification',
-                verifiedBy: auth().currentUser?.displayName || auth().currentUser?.uid || 'inconnu',
+                // The account is the identity; the name is only for display.
+                verifiedBy: user.uid,
+                verifiedByName: user.displayName ?? null,
                 devicePlatform: 'mobile',
-                timestamp: Date.now(),
+                gpsAccuracyMeters: accuracy !== null ? Math.round(accuracy) : null,
+                timestamp: now,
                 notes: `${areaToSave?.toFixed(4)} ha vérifiés (mode ${mode})`
             };
+            const db = firestore();
 
             if (taskId) {
                 // Construct GeoJSON Polygon
@@ -202,18 +275,23 @@ export default function WalkToMeasureScreen() {
                     turfCoords.push([...turfCoords[0]]);
                 }
 
-                await firestore().collection('tasks').doc(taskId as string).update({
+                // One batch: the task and its measurement record are saved together or not at all.
+                const batch = db.batch();
+                batch.update(db.collection('tasks').doc(taskId as string), {
                     // 1. Evidence Array
                     evidence: firestore.FieldValue.arrayUnion({
+                        type: 'gps_measurement',
                         gpsLocation: {
                             latitude: coordsToSave[0].latitude,
                             longitude: coordsToSave[0].longitude
                         },
-                        timestamp: Date.now(),
+                        timestamp: now,
+                        capturedBy: user.uid,
                         notes: measurementData.notes,
                     }),
                     // 2. Reality Boundary & GeoJSON (For Web Dashboard Truth Gap)
                     realityBoundary: coordsToSave,
+                    calculatedAreaHa: areaToSave,
                     // Stored as a JSON string: Firestore rejects nested arrays, which a
                     // GeoJSON polygon always contains. The dashboard parses it back.
                     geojson: JSON.stringify({
@@ -224,24 +302,28 @@ export default function WalkToMeasureScreen() {
                         },
                         properties: {
                             areaHa: areaToSave,
-                            verifiedAt: new Date().toISOString()
+                            verifiedAt: new Date(now).toISOString()
                         }
-                    })
+                    }),
+                    updatedAt: now,
                 });
-
-                await firestore().collection('farm_measurements').add({
+                batch.set(db.collection('farm_measurements').doc(), {
                     ...measurementData,
-                    taskId: taskId
+                    taskId: taskId,
+                    farmId: taskFarmId,
                 });
+                const outcome = await settleWrite(batch.commit());
 
-                if (!instant) Alert.alert('Enregistré', `Surface vérifiée : ${areaToSave?.toFixed(4)} ha`);
+                Alert.alert(
+                    outcome === 'synced' ? 'Enregistré' : 'Enregistré sur le téléphone',
+                    outcome === 'synced'
+                        ? `Surface vérifiée : ${areaToSave?.toFixed(4)} ha`
+                        : `Surface : ${areaToSave?.toFixed(4)} ha. Pas de réseau : la mesure sera envoyée au retour de la connexion.`,
+                );
                 router.back();
             } else {
-                await firestore().collection('farm_measurements').add({
-                    ...measurementData,
-                    measuredAt: firestore.FieldValue.serverTimestamp()
-                });
-                if (!instant) Alert.alert('Succès', `Mesure enregistrée : ${areaToSave?.toFixed(4)} ha`);
+                await settleWrite(db.collection('farm_measurements').add(measurementData));
+                Alert.alert('Succès', `Mesure enregistrée : ${areaToSave?.toFixed(4)} ha`);
                 setCoordinates([]);
                 setCurrentArea(null);
             }
@@ -327,7 +409,12 @@ export default function WalkToMeasureScreen() {
 
                 {/* Ghost Pins */}
                 {mode === 'hybrid' && targetBoundary.map((c, i) => (
-                    <Marker key={`target-${i}`} coordinate={c} pinColor="blue" title={`Coin cible ${i + 1}`} />
+                    <Marker
+                        key={`target-${i}-${verifiedCorners[i] ? 'ok' : 'todo'}`}
+                        coordinate={c}
+                        pinColor={verifiedCorners[i] ? 'green' : 'blue'}
+                        title={`Coin cible ${i + 1}${verifiedCorners[i] ? ' — vérifié' : ''}`}
+                    />
                 ))}
             </MapView>
 
@@ -347,9 +434,16 @@ export default function WalkToMeasureScreen() {
                     <View style={styles.statsContainer}>
                         <Text style={styles.statsLabel}>Vérification hybride</Text>
                         <Text style={{ color: colors.textMuted, textAlign: 'center' }}>
-                            Marchez jusqu’à un repère bleu puis appuyez sur « Je suis ici ».
+                            Rendez-vous à chaque repère bleu et appuyez sur « Je suis ici ».
+                            {'\n'}Coins vérifiés : {Object.keys(verifiedCorners).length}/{targetBoundary.length}
                         </Text>
                     </View>
+                )}
+
+                {accuracy !== null && (
+                    <Text style={{ textAlign: 'center', color: accuracy > MAX_POINT_ACCURACY_M ? colors.danger : colors.textMuted, marginBottom: spacing.sm }}>
+                        Précision GPS : ± {Math.round(accuracy)} m{accuracy > MAX_POINT_ACCURACY_M ? ' — trop imprécis pour mesurer' : ''}
+                    </Text>
                 )}
 
                 <View style={styles.controls}>
@@ -384,7 +478,7 @@ export default function WalkToMeasureScreen() {
 
                     {/* HYBRID MODE CONTROLS */}
                     {mode === 'hybrid' && (
-                        <TouchableOpacity style={[styles.btn, styles.btnStart]} onPress={verifyLocationMatch}>
+                        <TouchableOpacity style={[styles.btn, styles.btnStart]} onPress={verifyLocationMatch} disabled={saving}>
                             <Text style={styles.btnText}>Je suis ici (Vérifier)</Text>
                         </TouchableOpacity>
                     )}

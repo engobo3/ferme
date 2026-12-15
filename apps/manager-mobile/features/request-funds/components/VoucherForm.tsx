@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Alert } from 'react-native';
 import type { SupplierCategory, RegionId } from '@diaspora-trust/core-logic';
 import { getRegion, DEFAULT_REGION_ID } from '@diaspora-trust/core-logic';
 import { colors, palette, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
@@ -39,9 +39,22 @@ export function VoucherForm({ onSubmit, isSubmitting, region = DEFAULT_REGION_ID
     };
 
     const handleSubmit = () => {
-        const parsedAmount = parseFloat(amount);
-        if (isNaN(parsedAmount) || parsedAmount <= 0) return;
-        if (!purpose.trim()) return;
+        // "50 000" or "50.000" are how amounts get typed; CDF and XOF have no cents.
+        const digits = amount.replace(/[\s.,\u00a0\u202f]/g, '');
+        const parsedAmount = /^\d+$/.test(digits) ? Number(digits) : NaN;
+        if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) {
+            Alert.alert('Montant invalide', `Saisissez un montant entier en ${currency}, par exemple 50000.`);
+            return;
+        }
+        if (purpose.trim().length < 5) {
+            Alert.alert('Motif manquant', 'Décrivez en quelques mots ce que le bon doit financer.');
+            return;
+        }
+        if (selectedCategories.length === 0) {
+            // Without a category the voucher could be spent at any supplier.
+            Alert.alert('Catégorie requise', 'Choisissez au moins un type de fournisseur chez qui le bon pourra être utilisé.');
+            return;
+        }
 
         onSubmit({
             amount: parsedAmount,
@@ -74,7 +87,7 @@ export function VoucherForm({ onSubmit, isSubmitting, region = DEFAULT_REGION_ID
                 numberOfLines={3}
             />
 
-            <Text style={styles.label}>Restreindre aux fournisseurs</Text>
+            <Text style={styles.label}>Utilisable chez (au moins un)</Text>
             <View style={styles.categories}>
                 {CATEGORIES.map(cat => (
                     <TouchableOpacity

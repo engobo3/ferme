@@ -7,11 +7,14 @@ import {
   TouchableOpacity,
   StatusBar,
   Platform,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import auth from '@react-native-firebase/auth';
+import { mediaQueue } from '../../services/MediaQueueService';
+import MaterialEventQueue from '../../services/MaterialEventQueue';
 
 import { colors, spacing, radius, typeScale, MIN_TOUCH_TARGET, t } from '@diaspora-trust/shared-ui';
 
@@ -62,6 +65,27 @@ const TOOLS: ToolItem[] = [
 export default function ToolsScreen() {
   const router = useRouter();
 
+  // Evidence still on the phone belongs to this account: warn before leaving.
+  const confirmSignOut = async () => {
+    const [media, materials] = await Promise.all([
+      mediaQueue.getPendingCount().catch(() => 0),
+      MaterialEventQueue.pendingCount().catch(() => 0),
+    ]);
+    const waiting = media + materials;
+    if (waiting === 0) {
+      void auth().signOut();
+      return;
+    }
+    Alert.alert(
+      'Envois en attente',
+      `${waiting} élément(s) n’ont pas encore été envoyés. Si vous vous déconnectez, ils ne partiront qu’à votre prochaine connexion sur ce téléphone.`,
+      [
+        { text: 'Rester connecté', style: 'cancel' },
+        { text: 'Se déconnecter', style: 'destructive', onPress: () => { void auth().signOut(); } },
+      ],
+    );
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
@@ -87,7 +111,7 @@ export default function ToolsScreen() {
           </TouchableOpacity>
         ))}
 
-        <TouchableOpacity style={styles.signOut} onPress={() => auth().signOut()}>
+        <TouchableOpacity style={styles.signOut} onPress={confirmSignOut}>
           <Ionicons name="log-out-outline" size={20} color={colors.danger} />
           <Text style={styles.signOutText}>{t('common.signOut')}</Text>
         </TouchableOpacity>
